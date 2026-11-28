@@ -29,6 +29,10 @@ type Session struct {
 	AccessExpires    time.Time
 	RefreshExpires   time.Time
 	CSRFHash         []byte
+	PreviousCSRF     []byte
+	ReplayNonce      []byte
+	ReplaySecret     []byte
+	ReplayKEK        int
 	RevokedAt        *time.Time
 	UserStatus       string
 }
@@ -104,18 +108,22 @@ func (s *Store) SessionByAccess(ctx context.Context, hash []byte) (*Session, err
 	row := s.pool.QueryRow(ctx, `
 		SELECT s.id, s.user_id, s.client_type, s.access_token_hash, s.refresh_token_hash,
 			s.previous_refresh_token_hash, s.refresh_rotated_at, s.access_expires_at,
-			s.refresh_expires_at, s.csrf_secret_hash, s.revoked_at, u.status
+			s.refresh_expires_at, s.csrf_secret_hash, s.previous_csrf_secret_hash,
+			s.replay_nonce, s.replay_secret, s.replay_kek_version, s.revoked_at, u.status
 		FROM user_sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.access_token_hash = $1`, hash)
 	return scanSession(row)
 }
 
+// LockByRefresh locks only the session row. A status change locks users first
+// and session rows after, so refresh and blocking cannot deadlock.
 func (s *Store) LockByRefresh(ctx context.Context, tx pgx.Tx, hash []byte) (*Session, error) {
 	row := tx.QueryRow(ctx, `
 		SELECT s.id, s.user_id, s.client_type, s.access_token_hash, s.refresh_token_hash,
 			s.previous_refresh_token_hash, s.refresh_rotated_at, s.access_expires_at,
-			s.refresh_expires_at, s.csrf_secret_hash, s.revoked_at, u.status
+			s.refresh_expires_at, s.csrf_secret_hash, s.previous_csrf_secret_hash,
+			s.replay_nonce, s.replay_secret, s.replay_kek_version, s.revoked_at, u.status
 		FROM user_sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.refresh_token_hash = $1 OR s.previous_refresh_token_hash = $1
@@ -127,16 +135,21 @@ func (s *Store) Rotate(ctx context.Context, tx pgx.Tx, session Session, at time.
 	tag, err := tx.Exec(ctx, `
 		UPDATE user_sessions SET
 			previous_refresh_token_hash = refresh_token_hash,
+			previous_csrf_secret_hash = csrf_secret_hash,
 			refresh_token_hash = $2,
 			access_token_hash = $3,
 			csrf_secret_hash = $4,
 			access_expires_at = $5,
 			refresh_expires_at = $6,
 			refresh_rotated_at = $7,
-			last_used_at = $7
+			last_used_at = $7,
+			replay_nonce = $8,
+			replay_secret = $9,
+			replay_kek_version = $10
 		WHERE id = $1 AND revoked_at IS NULL`,
 		session.ID, session.RefreshHash, session.AccessHash, session.CSRFHash,
 		session.AccessExpires, session.RefreshExpires, at,
+		session.ReplayNonce, session.ReplaySecret, session.ReplayKEK,
 	)
 	if err != nil {
 		return err
@@ -149,29 +162,44 @@ func (s *Store) Rotate(ctx context.Context, tx pgx.Tx, session Session, at time.
 
 func (s *Store) Revoke(ctx context.Context, tx pgx.Tx, sessionID string, at time.Time) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE user_sessions SET revoked_at = $2
+		UPDATE user_sessions SET
+			revoked_at = $2,
+			replay_nonce = NULL,
+			replay_secret = NULL,
+			replay_kek_version = NULL,
+			previous_csrf_secret_hash = NULL
 		WHERE id = $1 AND revoked_at IS NULL`, sessionID, at)
 	return err
 }
 
 func (s *Store) RevokeAll(ctx context.Context, tx pgx.Tx, userID string, at time.Time) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE user_sessions SET revoked_at = $2
+		UPDATE user_sessions SET
+			revoked_at = $2,
+			replay_nonce = NULL,
+			replay_secret = NULL,
+			replay_kek_version = NULL,
+			previous_csrf_secret_hash = NULL
 		WHERE user_id = $1 AND revoked_at IS NULL`, userID, at)
 	return err
 }
 
 func scanSession(row pgx.Row) (*Session, error) {
 	var session Session
+	var kek *int16
 	if err := row.Scan(
 		&session.ID, &session.UserID, &session.ClientType, &session.AccessHash, &session.RefreshHash,
 		&session.PreviousRefresh, &session.RefreshRotatedAt, &session.AccessExpires,
-		&session.RefreshExpires, &session.CSRFHash, &session.RevokedAt, &session.UserStatus,
+		&session.RefreshExpires, &session.CSRFHash, &session.PreviousCSRF,
+		&session.ReplayNonce, &session.ReplaySecret, &kek, &session.RevokedAt, &session.UserStatus,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	if kek != nil {
+		session.ReplayKEK = int(*kek)
 	}
 	return &session, nil
 }

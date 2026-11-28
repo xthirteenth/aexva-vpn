@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aexva/vpn/apps/api/internal/platform/crypto"
+
 	"github.com/aexva/vpn/apps/api/internal/platform/migrate"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -190,22 +192,23 @@ func TestRefreshReuseInsideAndAfterGrace(t *testing.T) {
 	h.svc.now = func() time.Time { return now }
 	created := registerApp(t, h, "reuse@example.com")
 	rotated := refreshApp(t, h, created.RefreshToken)
-
-	stale := refreshRaw(t, h, created.RefreshToken)
-	code, _ := errorOf(t, stale)
-	if stale.Code != http.StatusUnauthorized || code != "unauthenticated" {
-		t.Fatalf("in grace %d %s", stale.Code, stale.Body.String())
+	replayed := refreshApp(t, h, created.RefreshToken)
+	if replayed.AccessToken != rotated.AccessToken || replayed.RefreshToken != rotated.RefreshToken {
+		t.Fatal("replay returned a different pair")
+	}
+	if !replayed.AccessExpiresAt.Equal(rotated.AccessExpiresAt) {
+		t.Fatal("replay changed the access expiry")
 	}
 	if _, err := h.svc.Me(t.Context(), rotated.AccessToken); err != nil {
-		t.Fatalf("current session was revoked inside the grace window: %v", err)
+		t.Fatalf("replay revoked the session: %v", err)
 	}
 	if auditHas(t, "refresh_reused") {
-		t.Fatal("grace loser wrote refresh_reused")
+		t.Fatal("grace replay wrote refresh_reused")
 	}
 
 	now = now.Add(11 * time.Second)
 	after := refreshRaw(t, h, created.RefreshToken)
-	code, _ = errorOf(t, after)
+	code, _ := errorOf(t, after)
 	if after.Code != http.StatusUnauthorized || code != "unauthenticated" {
 		t.Fatalf("after grace %d %s", after.Code, after.Body.String())
 	}
@@ -239,23 +242,24 @@ func TestParallelRefreshDoesNotRevoke(t *testing.T) {
 	wg.Wait()
 	close(results)
 
-	var winner Issued
-	losses := 0
+	var first Issued
+	count := 0
 	for result := range results {
-		if result.err == nil {
-			winner = result.issued
-			continue
+		if result.err != nil {
+			t.Fatalf("parallel refresh: %v", result.err)
 		}
-		losses++
-		if result.err != errUnauth {
-			t.Fatalf("loser error %v", result.err)
+		if count == 0 {
+			first = result.issued
+		} else if result.issued.AccessToken != first.AccessToken || result.issued.RefreshToken != first.RefreshToken {
+			t.Fatal("parallel requests received different pairs")
 		}
+		count++
 	}
-	if winner.AccessToken == "" || losses != 1 {
-		t.Fatalf("winner empty=%v losses=%d", winner.AccessToken == "", losses)
+	if count != 2 || first.AccessToken == "" {
+		t.Fatalf("completed %d", count)
 	}
-	if _, err := h.svc.Me(t.Context(), winner.AccessToken); err != nil {
-		t.Fatalf("winner session was revoked: %v", err)
+	if _, err := h.svc.Me(t.Context(), first.AccessToken); err != nil {
+		t.Fatalf("session was revoked: %v", err)
 	}
 	if auditHas(t, "refresh_reused") {
 		t.Fatal("parallel rotation wrote refresh_reused")
@@ -395,6 +399,13 @@ func newHarness(t *testing.T, opt Options) *harness {
 	}
 	if opt.AllowedOrigins == nil {
 		opt.AllowedOrigins = map[string]struct{}{"https://aexva.test": {}}
+	}
+	if opt.Keys.CurrentVersion() == 0 {
+		keys, err := crypto.NewRoot(bytes.Repeat([]byte{3}, 32), 1, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opt.Keys = keys
 	}
 	logs := &bytes.Buffer{}
 	svc := NewService(NewStore(testPool), slog.New(slog.NewJSONHandler(logs, nil)), opt)

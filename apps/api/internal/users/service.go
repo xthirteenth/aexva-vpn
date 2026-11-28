@@ -41,11 +41,12 @@ type Issued struct {
 }
 
 type Service struct {
-	store   *Store
-	log     *slog.Logger
-	limiter *Limiter
-	now     func() time.Time
-	opt     Options
+	store            *Store
+	log              *slog.Logger
+	limiter          *Limiter
+	now              func() time.Time
+	opt              Options
+	afterSessionLock func()
 }
 
 func NewService(store *Store, logger *slog.Logger, opt Options) *Service {
@@ -250,7 +251,7 @@ type RefreshInput struct {
 }
 
 func (s *Service) Refresh(ctx context.Context, in RefreshInput) (Issued, error) {
-	now := s.now().UTC()
+	now := s.now().UTC().Truncate(time.Microsecond)
 	presented := hashToken(in.RefreshToken)
 	tx, err := s.store.Begin(ctx)
 	if err != nil {
@@ -261,6 +262,9 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (Issued, error) 
 	session, err := s.store.LockByRefresh(ctx, tx, presented)
 	if err != nil {
 		return Issued{}, err
+	}
+	if session != nil && s.afterSessionLock != nil {
+		s.afterSessionLock()
 	}
 	if session == nil || session.RevokedAt != nil {
 		return Issued{}, errUnauth
@@ -291,8 +295,15 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (Issued, error) 
 
 	if hashEqual(session.PreviousRefresh, presented) {
 		if session.RefreshRotatedAt != nil && !now.After(session.RefreshRotatedAt.Add(s.opt.ReuseGrace)) {
-			s.log.Info("auth", "action", "refresh_race", "user_id", session.UserID)
-			return Issued{}, errUnauth
+			if err := s.authorizeReplay(in, session); err != nil {
+				return Issued{}, err
+			}
+			issued, err := s.openReplay(session)
+			if err != nil {
+				return Issued{}, err
+			}
+			s.log.Info("auth", "action", "refresh_replay", "user_id", session.UserID)
+			return issued, nil
 		}
 		if err := s.store.Revoke(ctx, tx, session.ID, now); err != nil {
 			return Issued{}, err
@@ -331,6 +342,19 @@ func (s *Service) rotate(ctx context.Context, tx pgx.Tx, session *Session, now t
 	updated.CSRFHash = csrfHash
 	updated.AccessExpires = now.Add(s.opt.AccessTTL)
 	updated.RefreshExpires = now.Add(s.opt.RefreshTTL)
+	nonce, secret, version, err := s.sealReplay(session.ID, replayPayload{
+		Access:         access,
+		Refresh:        refresh,
+		CSRF:           csrf,
+		AccessExpires:  updated.AccessExpires,
+		RefreshExpires: updated.RefreshExpires,
+	})
+	if err != nil {
+		return Issued{}, err
+	}
+	updated.ReplayNonce = nonce
+	updated.ReplaySecret = secret
+	updated.ReplayKEK = version
 	if err := s.store.Rotate(ctx, tx, updated, now); err != nil {
 		return Issued{}, err
 	}
