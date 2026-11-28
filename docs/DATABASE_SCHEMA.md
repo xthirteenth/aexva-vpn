@@ -1,6 +1,6 @@
 # Проект схемы PostgreSQL
 
-Статус: проект v1.2. `0001_users_auth.sql` создаёт `users`, `user_sessions` и `audit_log`. `0002_session_replay.sql` добавляет конверт повторной выдачи refresh. Остальные таблицы этого документа в базе ещё не созданы.
+Статус: проект v1.2. `0001_users_auth.sql` создаёт `users`, `user_sessions` и `audit_log`. `0002_session_replay.sql` добавляет конверт повторной выдачи refresh. `0003_tariffs_subscriptions.sql` создаёт `tariffs`, `subscriptions`, `subscription_purchases` и `payment_orders`. Остальные таблицы этого документа в базе ещё не созданы.
 
 Общие правила:
 
@@ -68,7 +68,7 @@
 | --- | --- |
 | `code` | уникален |
 | `name` | обязателен |
-| `price_minor` | больше или равен нулю |
+| `price_minor` | больше нуля |
 | `currency` | обязателен |
 | `duration_unit` | `day`, `month` или `year` |
 | `duration_count` | целое больше нуля |
@@ -82,15 +82,27 @@
 
 Одна строка на пользователя. `user_id` уникален.
 
-Снимок действующего периода: `price_minor`, `currency`, `duration_unit`, `duration_count`, `max_devices`, `max_concurrent_connections`, `period_start`, `period_end`. `tariff_id` — ссылка для витрины и может указывать на уже изменённый шаблон. `status`: `pending`, `active`, `expired`, `revoked`.
+Снимок: `tariff_id`, `price_minor` больше нуля, `currency`, `duration_unit`, `duration_count`, `max_devices`, `max_concurrent_connections`, `period_start`, `period_end`. `period_start < period_end`. `tariff_id` — ссылка для витрины и может указывать на уже изменённый шаблон. `status`: `pending`, `active`, `expired`, `revoked`. Этап 3 записывает `active` и `expired`; `pending` и `revoked` остаются в CHECK.
 
-Доступ проверяет статус, период и колонки снимка этой строки.
+Индекс по `status`, `period_end`. Доступ проверяет статус, период и колонки снимка этой строки.
 
 ## subscription_purchases
 
-Неизменяемая история. Колонки обновления нет.
+Неизменяемая история. Колонки `updated_at` нет. `BEFORE UPDATE OR DELETE` отклоняет правку и удаление.
 
-Каждая строка хранит `subscription_id`, `payment_order_id` уникально, `tariff_id`, `tariff_code`, цену, валюту, единицу и число срока, оба лимита, `period_start`, `period_end`, `created_at`.
+Каждая строка хранит `subscription_id`, `payment_order_id` уникально, `tariff_id`, `tariff_code`, цену больше нуля, валюту, единицу и число срока, оба лимита, `period_start`, `period_end`, `created_at`. `period_start < period_end`.
+
+`EXCLUDE USING gist` по `subscription_id` и полуинтервалу `tstzrange(period_start, period_end)` запрещает пересечение. Соседние периоды допустимы. Непрерывность этим ограничением не проверяется. Сравнение UUID в GiST требует расширения `btree_gist`.
+
+`BEFORE INSERT` берёт время подтверждения один раз: `transaction_timestamp()` этой транзакции. Пока транзакция ждёт блокировку, это значение не сдвигается. `clock_timestamp()` не используется.
+
+Если покупка не первая, `subscriptions.period_end` в момент вставки обязан совпадать с концом последней покупки. Покупка вставляется до сдвига дальнего конца.
+
+- Первая покупка: начало равно `transaction_timestamp()`, обе границы равны уже вставленной строке подписки.
+- Действующая подписка, `transaction_timestamp() < period_end`: начало новой покупки равно `period_end`. Позже — дыра, раньше — пересечение.
+- После истечения, `transaction_timestamp() >= period_end`: начало равно `transaction_timestamp()`. Раньше и позже нельзя.
+
+Отложенная проверка при `COMMIT` отвергает транзакцию, если `subscriptions.period_end` не равен концу последней покупки. Индекс `(subscription_id, period_end)`.
 
 ## activation_keys
 
@@ -175,15 +187,26 @@
 
 Повторная вставка того же `id` невозможна. Повторное подтверждение уже `acked` команды состояние peer не меняет.
 
-## payment_orders, payment_events, refunds
+## payment_orders
 
-`payment_orders` создаётся до перехода к ЮKassa. В строке пользователь, подписка, провайдер, сумма, валюта, снимок срока и лимитов, статус `created`, `pending`, `succeeded`, `canceled` или `mismatch`, ключ идемпотентности, `provider_payment_id`.
+Заказ создаётся до оплаты. `subscription_id` пуст, пока подписки ещё нет, и обязателен при статусе `succeeded`.
 
-Уникальны ключ идемпотентности и пара провайдера с внешним идентификатором, если внешний идентификатор уже есть.
+| Колонка | Ограничение |
+| --- | --- |
+| `user_id` | обязательная ссылка |
+| `subscription_id` | ссылка, если уже есть |
+| `tariff_id`, `tariff_code` | снимок шаблона |
+| `provider` | обязателен, имя провайдера не зафиксировано |
+| `provider_payment_id` | пуст, пока провайдер не присвоил идентификатор |
+| `idempotency_key` | обязателен |
+| `request_hash` | 32 байта, снимок тела запроса |
+| `price_minor` | больше нуля |
+| `currency`, срок, оба лимита | снимок на момент заказа |
+| `status` | `created`, `pending`, `succeeded`, `canceled` или `mismatch` |
 
-`payment_events` хранит сырой результат webhook и ответа API провайдера для разбора. Зачисление из этой таблицы само не происходит.
+Уникальны пара `user_id`, `idempotency_key` и пара провайдера с внешним идентификатором, если внешний идентификатор уже есть. Индекс по `user_id`, `status`.
 
-`refunds`: заказ, внешний идентификатор возврата уникально, сумма, валюта, статус. Эффект возврата на `period_end` в схему не зашит.
+`payment_events` и `refunds` миграцией `0003` не создаются. `payment_events` хранит сырой результат webhook и ответа API провайдера для разбора. Зачисление из этой таблицы само не происходит. `refunds`: заказ, внешний идентификатор возврата уникально, сумма, валюта, статус. Эффект возврата на `period_end` в схему не зашит.
 
 ## audit_log
 
@@ -194,8 +217,9 @@
 - активные устройства по `user_id`;
 - lease по `subscription_id` и статусу;
 - неподтверждённые команды по `node_id`;
-- подписки по `status` и `period_end`;
-- заказы по пользователю и статусу;
+- подписки по `status` и `period_end` — создан в `0003`;
+- покупки по `subscription_id` и `period_end` — создан в `0003`;
+- заказы по пользователю и статусу — создан в `0003`;
 - пользователь по почте и по Telegram.
 
 ## Что схема запрещает
@@ -205,4 +229,8 @@
 - хранить секрет узла в `nodes`;
 - хранить приватный ключ протокола в `public_params`, `payload_public` или отдельной колонке базы;
 - считать handshake колонкой, от которой зависит допуск;
-- обновлять `subscription_purchases` при правке `tariffs`.
+- обновлять или удалять `subscription_purchases`;
+- хранить нулевую цену тарифа, заказа, покупки или снимка подписки;
+- пересекать периоды одной подписки;
+- оставлять дыру между покупками действующей подписки;
+- начинать покупку после истечения раньше или позже `transaction_timestamp()`.
