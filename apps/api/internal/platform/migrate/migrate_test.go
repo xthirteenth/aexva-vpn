@@ -160,6 +160,8 @@ func assertBilling(t *testing.T, dsn string, want bool) {
 		"subscription_purchases_before_insert",
 		"subscription_purchases_immutable",
 		"subscription_purchases_align_subscription",
+		"payment_orders_match_purchase",
+		"billing_user_id_immutable",
 		"tariffs_code_immutable",
 	} {
 		var exists bool
@@ -205,6 +207,12 @@ func assertBilling(t *testing.T, dsn string, want bool) {
 		"subscription_purchases_immutable_bud",
 		"subscription_purchases_align_ai",
 		"subscriptions_align_au",
+		"subscriptions_align_ai",
+		"subscription_purchases_order_status_ai",
+		"subscription_purchases_immutable_trunc",
+		"payment_orders_purchase_status_au",
+		"subscriptions_user_id_immutable_bu",
+		"payment_orders_user_id_immutable_bu",
 		"tariffs_code_immutable_bu",
 	} {
 		assertCatalog(t, conn, `
@@ -225,6 +233,16 @@ func assertBilling(t *testing.T, dsn string, want bool) {
 	}
 	if !alignUpdate {
 		t.Fatal("subscriptions_align_au columns or timing")
+	}
+	var truncateStatement bool
+	if err := conn.QueryRow(t.Context(), `
+		SELECT pg_get_triggerdef(oid) LIKE '%BEFORE TRUNCATE ON public.subscription_purchases FOR EACH STATEMENT%'
+		  FROM pg_trigger
+		 WHERE tgname = 'subscription_purchases_immutable_trunc' AND NOT tgisinternal`).Scan(&truncateStatement); err != nil {
+		t.Fatal(err)
+	}
+	if !truncateStatement {
+		t.Fatal("subscription_purchases_immutable_trunc is not a statement truncate trigger")
 	}
 	for _, name := range []string{
 		"tariffs_code_uidx",
@@ -336,6 +354,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		user2    = "00000000-0000-4000-8000-000000000002"
 		user3    = "00000000-0000-4000-8000-000000000003"
 		user4    = "00000000-0000-4000-8000-000000000004"
+		user5    = "00000000-0000-4000-8000-000000000005"
 		tariffID = "00000000-0000-4000-8000-000000000010"
 		tariff2  = "00000000-0000-4000-8000-000000000013"
 		sub1     = "00000000-0000-4000-8000-000000000101"
@@ -363,6 +382,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 	mustExec(t, conn, userSQL(user2, "buyer-2@example.com"))
 	mustExec(t, conn, userSQL(user3, "buyer-3@example.com"))
 	mustExec(t, conn, userSQL(user4, "buyer-4@example.com"))
+	mustExec(t, conn, userSQL(user5, "buyer-5@example.com"))
 	mustExec(t, conn, `
 		INSERT INTO tariffs (
 			id, code, name, price_minor, currency, duration_unit, duration_count,
@@ -421,6 +441,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 	mustExecTx(t, first, subscriptionSQL(sub1, user1, tariffID, 9900, "month", 1, 3, 2, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"))
 	mustExecTx(t, first, linkOrderSQL(order1, sub1))
 	mustExecTx(t, first, purchaseSQL(buy1, sub1, order1, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"))
+	mustExecTx(t, first, succeedOrderSQL(order1))
 	mustBoolTx(t, first, `
 		SELECT period_start = transaction_timestamp()
 		   AND period_end = transaction_timestamp() + interval '30 days'
@@ -432,6 +453,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		subscriptionSQL(sub3, user3, tariffID, 9900, "month", 1, 3, 2, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
 		linkOrderSQL(order9, sub3),
 		purchaseSQL(buy9, sub3, order9, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		succeedOrderSQL(order9),
 		`UPDATE subscriptions SET max_devices = 9, updated_at = transaction_timestamp() WHERE id = '`+sub3+`'`,
 	)
 	expectTx(t, conn, "23503", "payment_orders_subscription_user_fkey",
@@ -473,6 +495,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		   SET period_end = period_end + interval '30 days',
 		       updated_at = transaction_timestamp()
 		 WHERE id = '`+sub1+`'`)
+	mustExecTx(t, extension, succeedOrderSQL(order2))
 	commit(t, extension)
 	mustBool(t, conn, `
 		SELECT s.period_start = p1.period_start
@@ -623,6 +646,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		orderSQL(order9, user1, "order-no-shift"),
 		linkOrderSQL(order9, sub1),
 		purchaseFromSubscription(buy9, sub1, order9, "s.period_end", "s.period_end + interval '30 days'"),
+		succeedOrderSQL(order9),
 	)
 
 	expectTx(t, conn, "23514", "cannot be updated or deleted",
@@ -665,6 +689,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		)`)
 	mustExecTx(t, short, linkOrderSQL(shortOrd, sub2))
 	mustExecTx(t, short, purchaseSQL(shortBuy, sub2, shortOrd, "transaction_timestamp()", "transaction_timestamp() + interval '1 second'"))
+	mustExecTx(t, short, succeedOrderSQL(shortOrd))
 	commit(t, short)
 	time.Sleep(1500 * time.Millisecond)
 
@@ -716,6 +741,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		orderSQL(order9, user2, "order-expire-start"),
 		linkOrderSQL(order9, sub2),
 		purchaseSQL(buy9, sub2, order9, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		succeedOrderSQL(order9),
 		`UPDATE subscriptions
 		    SET period_end = transaction_timestamp() + interval '30 days',
 		        updated_at = transaction_timestamp()
@@ -726,6 +752,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		linkOrderSQL(order9, sub2),
 		purchaseCustom(buy9, sub2, order9, tariffID, "month-3", "15000", "RUB", "month", "1", "5", "3",
 			"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		succeedOrderSQL(order9),
 		`UPDATE subscriptions
 		    SET period_start = transaction_timestamp(),
 		        period_end = transaction_timestamp() + interval '30 days',
@@ -753,6 +780,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		       max_concurrent_connections = 3,
 		       updated_at = transaction_timestamp()
 		 WHERE id = '`+sub2+`'`)
+	mustExecTx(t, renewed, succeedOrderSQL(renewOrd))
 	commit(t, renewed)
 	mustBool(t, conn, `
 		SELECT s.period_start = p.period_start
@@ -872,6 +900,8 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 			"transaction_timestamp() - interval '30 days'", "transaction_timestamp()"),
 		purchaseCustom(buyB, sub4, ordB, tariffID, "month-3", "15000", "RUB", "month", "1", "5", "3",
 			"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		succeedOrderSQL(ordA),
+		succeedOrderSQL(ordB),
 	)
 	expectCommit(t, conn, "23514", "continuous purchase chain",
 		subscriptionSQL(sub4, user4, tariffID, 15000, "month", 1, 5, 3, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
@@ -882,6 +912,8 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 			"transaction_timestamp() - interval '30 days'", "transaction_timestamp()"),
 		purchaseCustom(buyB, sub4, ordB, tariffID, "month-3", "15000", "RUB", "month", "1", "5", "3",
 			"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		succeedOrderSQL(ordA),
+		succeedOrderSQL(ordB),
 	)
 	boundary := begin(t, conn)
 	mustExecTx(t, boundary, subscriptionSQL(sub4, user4, tariffID, 15000, "month", 1, 5, 3,
@@ -907,6 +939,8 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		   AND period_start <= transaction_timestamp()
 		   AND period_end > transaction_timestamp()
 		   AND id = '`+buyB+`'`)
+	mustExecTx(t, boundary, succeedOrderSQL(ordA))
+	mustExecTx(t, boundary, succeedOrderSQL(ordB))
 	commit(t, boundary)
 	mustExec(t, conn, `ALTER TABLE subscription_purchases ENABLE TRIGGER subscription_purchases_period_bi`)
 	mustBool(t, conn, `
@@ -937,6 +971,79 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 	mustBool(t, conn, `SELECT status = 'succeeded' AND subscription_id = '`+sub1+`' FROM payment_orders WHERE id = '`+order1+`'`)
 	mustBool(t, conn, `SELECT count(*) = 2 FROM subscription_purchases WHERE subscription_id = '`+sub1+`'`)
 	mustBool(t, conn, `SELECT count(*) = 2 FROM subscription_purchases WHERE subscription_id = '`+sub2+`'`)
+
+	expectCommit(t, conn, "23514", "last purchase period_end",
+		subscriptionSQL("00000000-0000-4000-8000-000000000199", user5, tariffID, 9900, "month", 1, 3, 2,
+			"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+	)
+	expectCommit(t, conn, "23514", "payment_orders_purchase_status",
+		orderInsert("00000000-0000-4000-8000-000000000230", user1, sub1, "order-paid-without-purchase", "9900", "month", "1", "3", "2"),
+		`UPDATE payment_orders SET status = 'succeeded', updated_at = transaction_timestamp() WHERE id = '00000000-0000-4000-8000-000000000230'`,
+	)
+	expectExec(t, conn, "23514", "payment_orders_purchase_status", `
+		INSERT INTO payment_orders (
+			id, user_id, subscription_id, tariff_id, tariff_code, provider, idempotency_key, request_hash,
+			price_minor, currency, duration_unit, duration_count, max_devices,
+			max_concurrent_connections, status, created_at, updated_at
+		) VALUES (
+			'00000000-0000-4000-8000-000000000231', '`+user1+`', '`+sub1+`', '`+tariffID+`', 'month-3',
+			'test', 'order-inserted-succeeded', decode(repeat('ab', 32), 'hex'),
+			9900, 'RUB', 'month', 1, 3, 2, 'succeeded',
+			transaction_timestamp(), transaction_timestamp()
+		)`)
+	expectCommit(t, conn, "23514", "payment_orders_purchase_status",
+		orderSQL(order9, user1, "order-purchase-without-succeeded"),
+		linkOrderSQL(order9, sub1),
+		purchaseFromSubscription(buy9, sub1, order9, "s.period_end", "s.period_end + interval '30 days'"),
+		`UPDATE subscriptions
+		    SET period_end = period_end + interval '30 days',
+		        updated_at = transaction_timestamp()
+		  WHERE id = '`+sub1+`'`,
+	)
+	expectExec(t, conn, "23514", "payment_orders_purchase_status_au", `
+		UPDATE payment_orders
+		   SET status = 'canceled', updated_at = transaction_timestamp()
+		 WHERE id = '`+order1+`'`)
+	expectExec(t, conn, "23514", "payment_orders_purchase_status_au", `
+		UPDATE payment_orders
+		   SET status = 'mismatch', updated_at = transaction_timestamp()
+		 WHERE id = '`+order1+`'`)
+	finalStatus := begin(t, conn)
+	mustExecTx(t, finalStatus, `
+		UPDATE payment_orders
+		   SET status = 'canceled', updated_at = transaction_timestamp()
+		 WHERE id = '`+order1+`'`)
+	mustExecTx(t, finalStatus, succeedOrderSQL(order1))
+	commit(t, finalStatus)
+	mustBool(t, conn, `SELECT status = 'succeeded' FROM payment_orders WHERE id = '`+order1+`'`)
+
+	mustExec(t, conn, `
+		UPDATE subscriptions
+		   SET user_id = '`+user1+`', updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	expectExec(t, conn, "23514", "subscriptions_user_id_immutable_bu", `
+		UPDATE subscriptions
+		   SET user_id = '`+user5+`', updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	expectExec(t, conn, "23514", "subscriptions_user_id_immutable_bu", `
+		WITH moved AS (
+			UPDATE subscriptions
+			   SET user_id = '`+user5+`', updated_at = transaction_timestamp()
+			 WHERE id = '`+sub1+`'
+			RETURNING id
+		)
+		UPDATE payment_orders
+		   SET user_id = '`+user5+`', updated_at = transaction_timestamp()
+		 WHERE subscription_id IN (SELECT id FROM moved)`)
+	mustBool(t, conn, `SELECT user_id = '`+user1+`' FROM subscriptions WHERE id = '`+sub1+`'`)
+
+	expectExec(t, conn, "23514", "subscription_purchases_immutable", `TRUNCATE subscription_purchases`)
+	expectExec(t, conn, "23514", "subscription_purchases_immutable", `TRUNCATE subscription_purchases CASCADE`)
+	expectExec(t, conn, "23514", "subscription_purchases_immutable", `TRUNCATE subscriptions CASCADE`)
+	expectExec(t, conn, "23514", "subscription_purchases_immutable", `TRUNCATE payment_orders CASCADE`)
+	mustBool(t, conn, `SELECT count(*) = 2 FROM subscription_purchases WHERE subscription_id = '`+sub1+`'`)
+
+	assertCommitWaitsForKeyShare(t, conn, dsn, sub1, user1)
 }
 
 func userSQL(id, email string) string {
@@ -968,6 +1075,110 @@ func orderInsert(id, userID, subID, key, price, unit, count, devices, connection
 
 func linkOrderSQL(orderID, subID string) string {
 	return `UPDATE payment_orders SET subscription_id = '` + subID + `', updated_at = transaction_timestamp() WHERE id = '` + orderID + `'`
+}
+
+func succeedOrderSQL(orderID string) string {
+	return `UPDATE payment_orders SET status = 'succeeded', updated_at = transaction_timestamp() WHERE id = '` + orderID + `'`
+}
+
+func assertCommitWaitsForKeyShare(t *testing.T, observe *pgx.Conn, dsn, subID, userID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	holder, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	waiter, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer waiter.Close(context.Background())
+	requireMigrateDatabase(t, holder)
+	requireMigrateDatabase(t, waiter)
+
+	var holderPID, waiterPID int
+	if err := holder.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
+	if err := waiter.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&waiterPID); err != nil {
+		t.Fatal(err)
+	}
+
+	txH, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer txH.Rollback(context.Background())
+	if _, err := txH.Exec(ctx, orderInsert(
+		"00000000-0000-4000-8000-000000000240", userID, subID,
+		"order-lock-hold", "9900", "month", "1", "3", "2",
+	)); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := make(chan error, 1)
+	done := make(chan error, 1)
+	go func() {
+		txW, err := waiter.Begin(ctx)
+		if err != nil {
+			updated <- err
+			return
+		}
+		_, err = txW.Exec(ctx, `UPDATE subscriptions SET price_minor = price_minor WHERE id = $1`, subID)
+		updated <- err
+		if err != nil {
+			_ = txW.Rollback(context.Background())
+			return
+		}
+		done <- txW.Commit(ctx)
+	}()
+
+	select {
+	case err := <-updated:
+		if err != nil {
+			t.Fatalf("subscription update while order holds the row: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	var waiting bool
+	var modes string
+	for !waiting {
+		if err := observe.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted),
+			       coalesce((
+			           SELECT string_agg(mode, ',')
+			             FROM pg_locks
+			            WHERE pid = $1 AND NOT granted
+			       ), '')`, waiterPID).Scan(&waiting, &modes); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("commit finished without an ungranted lock: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if err := txH.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("commit after the order lock was released (%s): %v", modes, err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	t.Logf("two-connection: waiter %d blocked on %s while holder %d kept the order, then commit succeeded", waiterPID, modes, holderPID)
 }
 
 func subscriptionSQL(id, userID, tariffID string, price int, unit string, count, devices, connections int, startExpr, endExpr string) string {

@@ -80,7 +80,7 @@
 
 ## subscriptions
 
-Одна строка на пользователя. `user_id` уникален. Пара `(id, user_id)` уникальна и служит целью составного внешнего ключа заказа.
+Одна строка на пользователя. `user_id` уникален и неизменяем: `BEFORE UPDATE OF user_id` отклоняет другое значение. Пара `(id, user_id)` уникальна и служит целью составного внешнего ключа заказа. Строка подписки коммитится только вместе с покупкой, которая на `COMMIT` покрывает `transaction_timestamp()`.
 
 Снимок: `tariff_id`, `price_minor` больше нуля, `currency`, `duration_unit`, `duration_count`, `max_devices`, `max_concurrent_connections`, `period_start`, `period_end`. `period_start < period_end`. `tariff_id` — ссылка для витрины и может указывать на уже изменённый шаблон. `status`: `pending`, `active`, `expired`, `revoked`. Этап 3 записывает `active` и `expired`; `pending` и `revoked` остаются в CHECK.
 
@@ -88,7 +88,7 @@
 
 ## subscription_purchases
 
-Неизменяемая история. Колонки `updated_at` нет. `BEFORE UPDATE OR DELETE` отклоняет правку и удаление.
+Неизменяемая история. Колонки `updated_at` нет. `BEFORE UPDATE OR DELETE` отклоняет правку и удаление. `BEFORE TRUNCATE FOR EACH STATEMENT` отклоняет очистку, в том числе `TRUNCATE ... CASCADE`.
 
 Каждая строка хранит `subscription_id`, `payment_order_id` уникально, `tariff_id`, `tariff_code`, цену больше нуля, валюту, единицу и число срока, оба лимита, `period_start`, `period_end`, `created_at`. `period_start < period_end`.
 
@@ -102,7 +102,7 @@
 - Действующая подписка, `transaction_timestamp() < period_end`: начало новой покупки равно `period_end`. Позже — дыра, раньше — пересечение.
 - После истечения, `transaction_timestamp() >= period_end`: начало равно `transaction_timestamp()`. Раньше и позже нельзя.
 
-Покупка ссылается на заказ составным ключом `(payment_order_id, subscription_id, tariff_id, tariff_code, price_minor, currency, duration_unit, duration_count, max_devices, max_concurrent_connections)`. Все эти колонки покупки обязательны, поэтому пустое значение не пропускает проверку. Снимок сравнивается с заказом, не с текущей строкой тарифа. Заказ получает `subscription_id` до вставки покупки. Статус `succeeded` по-прежнему ставится в конце транзакции.
+Покупка ссылается на заказ составным ключом `(payment_order_id, subscription_id, tariff_id, tariff_code, price_minor, currency, duration_unit, duration_count, max_devices, max_concurrent_connections)`. Все эти колонки покупки обязательны, поэтому пустое значение не пропускает проверку. Снимок сравнивается с заказом, не с текущей строкой тарифа. Заказ получает `subscription_id` до вставки покупки. Статус `succeeded` ставится в конце той же транзакции. На `COMMIT` он совпадает с наличием покупки именно этого заказа: `pending`, `created`, `canceled` и `mismatch` покупку иметь не могут.
 
 Отложенная проверка при `COMMIT` требует:
 
@@ -200,11 +200,11 @@
 
 ## payment_orders
 
-Заказ создаётся до оплаты. `subscription_id` пуст, пока подписки ещё нет, и обязателен при статусе `succeeded`. Пара `(subscription_id, user_id)` ссылается на `(id, user_id)` подписки: пустая ссылка допустима, чужая подписка нет. Уникален снимок `(id, subscription_id, tariff_id, tariff_code, price_minor, currency, duration_unit, duration_count, max_devices, max_concurrent_connections)`.
+Заказ создаётся до оплаты. `subscription_id` пуст, пока подписки ещё нет, и обязателен при статусе `succeeded`. Пара `(subscription_id, user_id)` ссылается на `(id, user_id)` подписки: пустая ссылка допустима, чужая подписка нет. `user_id` неизменяем. Уникален снимок `(id, subscription_id, tariff_id, tariff_code, price_minor, currency, duration_unit, duration_count, max_devices, max_concurrent_connections)`. На `COMMIT` статус `succeeded` есть ровно у заказа, для которого записана покупка.
 
 | Колонка | Ограничение |
 | --- | --- |
-| `user_id` | обязательная ссылка |
+| `user_id` | обязательная неизменяемая ссылка |
 | `subscription_id` | ссылка, если уже есть |
 | `tariff_id`, `tariff_code` | снимок шаблона |
 | `provider` | обязателен, имя провайдера не зафиксировано |
@@ -242,6 +242,10 @@
 - считать handshake колонкой, от которой зависит допуск;
 - обновлять или удалять `subscription_purchases`;
 - менять границы или снимок подписки вразрез с покупками;
+- коммитить подписку без покупки, покрывающей момент подтверждения;
+- оставлять заказ `succeeded` без покупки этого заказа или покупку при другом статусе;
+- очищать `subscription_purchases` через `TRUNCATE`;
+- менять `user_id` подписки или заказа;
 - хранить нулевую цену тарифа, заказа, покупки или снимка подписки;
 - пересекать периоды одной подписки;
 - оставлять дыру между покупками действующей подписки;

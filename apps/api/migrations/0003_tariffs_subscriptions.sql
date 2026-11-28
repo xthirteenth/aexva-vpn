@@ -219,7 +219,7 @@ SET search_path = pg_catalog, public
 AS $$
 BEGIN
     RAISE EXCEPTION 'subscription_purchases cannot be updated or deleted'
-        USING ERRCODE = '23514';
+        USING ERRCODE = '23514', CONSTRAINT = 'subscription_purchases_immutable';
 END;
 $$;
 -- +goose StatementEnd
@@ -346,6 +346,69 @@ END;
 $$;
 -- +goose StatementEnd
 
+-- +goose StatementBegin
+CREATE FUNCTION billing_user_id_immutable()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+    IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
+        RAISE EXCEPTION 'user_id cannot be changed by %', TG_NAME
+            USING ERRCODE = '23514', CONSTRAINT = 'billing_user_id_immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+-- Reads the order row at COMMIT. Deferred NEW is only the id of the statement
+-- that queued the call, so several status updates are judged by the final row.
+-- succeeded matches a purchase of this order, and every other status does not.
+-- +goose StatementBegin
+CREATE FUNCTION payment_orders_match_purchase()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    v_order_id uuid;
+    v_status text;
+    v_has_purchase boolean;
+BEGIN
+    IF TG_TABLE_NAME = 'payment_orders' THEN
+        v_order_id := NEW.id;
+    ELSE
+        v_order_id := NEW.payment_order_id;
+    END IF;
+
+    SELECT status
+      INTO v_status
+      FROM payment_orders
+     WHERE id = v_order_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'payment order not found for purchase'
+            USING ERRCODE = '23503', CONSTRAINT = 'payment_orders_purchase_status';
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+          FROM subscription_purchases
+         WHERE payment_order_id = v_order_id
+    )
+      INTO v_has_purchase;
+
+    IF (v_status = 'succeeded') IS DISTINCT FROM v_has_purchase THEN
+        RAISE EXCEPTION 'payment order status must match its purchase (%)', TG_NAME
+            USING ERRCODE = '23514', CONSTRAINT = 'payment_orders_purchase_status';
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+
 CREATE TABLE subscription_purchases (
     id uuid PRIMARY KEY,
     subscription_id uuid NOT NULL REFERENCES subscriptions (id),
@@ -401,11 +464,22 @@ CREATE TRIGGER subscription_purchases_immutable_bud
     FOR EACH ROW
     EXECUTE FUNCTION subscription_purchases_immutable();
 
+CREATE TRIGGER subscription_purchases_immutable_trunc
+    BEFORE TRUNCATE ON subscription_purchases
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION subscription_purchases_immutable();
+
 CREATE CONSTRAINT TRIGGER subscription_purchases_align_ai
     AFTER INSERT ON subscription_purchases
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW
     EXECUTE FUNCTION subscription_purchases_align_subscription();
+
+CREATE CONSTRAINT TRIGGER subscription_purchases_order_status_ai
+    AFTER INSERT ON subscription_purchases
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    EXECUTE FUNCTION payment_orders_match_purchase();
 
 -- status and updated_at are not listed: expiry does not insert a purchase.
 CREATE CONSTRAINT TRIGGER subscriptions_align_au
@@ -417,12 +491,41 @@ CREATE CONSTRAINT TRIGGER subscriptions_align_au
     FOR EACH ROW
     EXECUTE FUNCTION subscription_purchases_align_subscription();
 
+CREATE CONSTRAINT TRIGGER subscriptions_align_ai
+    AFTER INSERT ON subscriptions
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    EXECUTE FUNCTION subscription_purchases_align_subscription();
+
+CREATE TRIGGER subscriptions_user_id_immutable_bu
+    BEFORE UPDATE OF user_id ON subscriptions
+    FOR EACH ROW
+    EXECUTE FUNCTION billing_user_id_immutable();
+
+-- INSERT is included so a new succeeded row is checked, not only a later status update.
+CREATE CONSTRAINT TRIGGER payment_orders_purchase_status_au
+    AFTER INSERT OR UPDATE OF status ON payment_orders
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    EXECUTE FUNCTION payment_orders_match_purchase();
+
+CREATE TRIGGER payment_orders_user_id_immutable_bu
+    BEFORE UPDATE OF user_id ON payment_orders
+    FOR EACH ROW
+    EXECUTE FUNCTION billing_user_id_immutable();
+
 -- +goose Down
 DROP TABLE IF EXISTS subscription_purchases;
 DROP TRIGGER IF EXISTS subscriptions_align_au ON subscriptions;
+DROP TRIGGER IF EXISTS subscriptions_align_ai ON subscriptions;
+DROP TRIGGER IF EXISTS subscriptions_user_id_immutable_bu ON subscriptions;
+DROP TRIGGER IF EXISTS payment_orders_purchase_status_au ON payment_orders;
+DROP TRIGGER IF EXISTS payment_orders_user_id_immutable_bu ON payment_orders;
 DROP FUNCTION IF EXISTS subscription_purchases_align_subscription();
 DROP FUNCTION IF EXISTS subscription_purchases_immutable();
 DROP FUNCTION IF EXISTS subscription_purchases_before_insert();
+DROP FUNCTION IF EXISTS payment_orders_match_purchase();
+DROP FUNCTION IF EXISTS billing_user_id_immutable();
 DROP TABLE IF EXISTS payment_orders;
 DROP TABLE IF EXISTS subscriptions;
 DROP TABLE IF EXISTS tariffs;
