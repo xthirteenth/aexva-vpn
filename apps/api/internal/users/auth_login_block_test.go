@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/aexva/vpn/apps/api/internal/platform/testdb"
 )
 
 func TestLoginWaitsForBlock(t *testing.T) {
@@ -157,7 +159,7 @@ func requireAuthTestDatabase(t *testing.T) {
 		fmt.Fprintf(os.Stderr, "refusing tests: current_database: %v\n", err)
 		os.Exit(1)
 	}
-	if name != "aexva_auth_test" {
+	if name != testdb.Users {
 		fmt.Fprintf(os.Stderr, "refusing tests: current_database() = %q\n", name)
 		os.Exit(1)
 	}

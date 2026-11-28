@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aexva/vpn/apps/api/internal/platform/testdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -22,29 +22,14 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 		t.Skip("DATABASE_URL is not set")
 	}
 	ctx := t.Context()
-	admin, err := withDatabase(raw, "postgres")
+	dsn, lease, err := testdb.Recreate(ctx, raw, testdb.Migrate)
 	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := pgx.Connect(ctx, admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, `DROP DATABASE IF EXISTS aexva_migrate_test WITH (FORCE)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(ctx, `CREATE DATABASE aexva_migrate_test`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = conn.Exec(context.Background(), `DROP DATABASE IF EXISTS aexva_migrate_test WITH (FORCE)`)
+		defer lease.Unlock()
+		_ = lease.Drop(context.Background())
 	})
-
-	dsn, err := withDatabase(raw, "aexva_migrate_test")
-	if err != nil {
-		t.Fatal(err)
-	}
 	requireMigrateDSN(t, dsn)
 	dir := migrationsDir(t)
 	if err := Run(ctx, dsn, dir, []string{"up"}); err != nil {
@@ -1340,12 +1325,9 @@ func expectDBError(t *testing.T, err error, code, part string) {
 
 func requireMigrateDSN(t *testing.T, dsn string) {
 	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimPrefix(parsed.Path, "/") != "aexva_migrate_test" {
-		fmt.Fprintf(os.Stderr, "refusing migrate test database %q\n", parsed.Path)
+	name, err := testdb.Name(dsn)
+	if err != nil || name != testdb.Migrate {
+		fmt.Fprintf(os.Stderr, "refusing migrate test database %q\n", dsn)
 		os.Exit(1)
 	}
 }
@@ -1357,20 +1339,11 @@ func requireMigrateDatabase(t *testing.T, conn *pgx.Conn) {
 		fmt.Fprintf(os.Stderr, "refusing tests: current_database: %v\n", err)
 		os.Exit(1)
 	}
-	if name != "aexva_migrate_test" {
+	if name != testdb.Migrate {
 		fmt.Fprintf(os.Stderr, "refusing tests: current_database() = %q\n", name)
 		os.Exit(1)
 	}
 	t.Logf("current_database=%s", name)
-}
-
-func withDatabase(raw, name string) (string, error) {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return "", err
-	}
-	parsed.Path = "/" + name
-	return parsed.String(), nil
 }
 
 func migrationsDir(t *testing.T) string {

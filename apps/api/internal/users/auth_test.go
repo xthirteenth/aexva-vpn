@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,9 +16,8 @@ import (
 	"time"
 
 	"github.com/aexva/vpn/apps/api/internal/platform/crypto"
-
 	"github.com/aexva/vpn/apps/api/internal/platform/migrate"
-	"github.com/jackc/pgx/v5"
+	"github.com/aexva/vpn/apps/api/internal/platform/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -30,27 +28,26 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	ctx := context.Background()
-	if err := recreateDatabase(ctx, "aexva_auth_test"); err != nil {
-		fmt.Fprintf(os.Stderr, "auth database: %v\n", err)
-		os.Exit(1)
-	}
-	dsn, err := databaseURL("aexva_auth_test")
+	dsn, lease, err := testdb.Recreate(ctx, os.Getenv("DATABASE_URL"), testdb.Users)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "auth database: %v\n", err)
 		os.Exit(1)
 	}
 	if err := migrate.Run(ctx, dsn, migrationsDir(), []string{"up"}); err != nil {
+		lease.Unlock()
 		fmt.Fprintf(os.Stderr, "auth migrate: %v\n", err)
 		os.Exit(1)
 	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
+		lease.Unlock()
 		fmt.Fprintf(os.Stderr, "auth pool: %v\n", err)
 		os.Exit(1)
 	}
 	testPool = pool
 	code := m.Run()
 	pool.Close()
+	lease.Unlock()
 	os.Exit(code)
 }
 
@@ -391,7 +388,12 @@ func newHarness(t *testing.T, opt Options) *harness {
 	if testPool == nil {
 		t.Skip("DATABASE_URL is not set")
 	}
-	if _, err := testPool.Exec(t.Context(), `TRUNCATE users CASCADE`); err != nil {
+	// Billing history rejects TRUNCATE, including CASCADE from users.
+	// Auth tests only clear their own empty tables.
+	if _, err := testPool.Exec(t.Context(), `DELETE FROM user_sessions`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(t.Context(), `DELETE FROM users`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := testPool.Exec(t.Context(), `TRUNCATE audit_log`); err != nil {
@@ -577,32 +579,6 @@ func auditText(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return text
-}
-
-func recreateDatabase(ctx context.Context, name string) error {
-	admin, err := databaseURL("postgres")
-	if err != nil {
-		return err
-	}
-	conn, err := pgx.Connect(ctx, admin)
-	if err != nil {
-		return err
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
-		return err
-	}
-	_, err = conn.Exec(ctx, "CREATE DATABASE "+name)
-	return err
-}
-
-func databaseURL(name string) (string, error) {
-	parsed, err := url.Parse(os.Getenv("DATABASE_URL"))
-	if err != nil {
-		return "", err
-	}
-	parsed.Path = "/" + name
-	return parsed.String(), nil
 }
 
 func migrationsDir() string {
