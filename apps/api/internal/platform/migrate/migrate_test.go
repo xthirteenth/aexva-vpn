@@ -160,6 +160,7 @@ func assertBilling(t *testing.T, dsn string, want bool) {
 		"subscription_purchases_before_insert",
 		"subscription_purchases_immutable",
 		"subscription_purchases_align_subscription",
+		"tariffs_code_immutable",
 	} {
 		var exists bool
 		if err := conn.QueryRow(t.Context(), `
@@ -192,6 +193,10 @@ func assertBilling(t *testing.T, dsn string, want bool) {
 		"payment_orders_price_minor_chk",
 		"payment_orders_status_chk",
 		"payment_orders_succeeded_subscription_chk",
+		"subscriptions_id_user_key",
+		"payment_orders_subscription_user_fkey",
+		"payment_orders_snapshot_key",
+		"subscription_purchases_order_snapshot_fkey",
 	} {
 		assertCatalog(t, conn, `SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = $1)`, name)
 	}
@@ -199,6 +204,7 @@ func assertBilling(t *testing.T, dsn string, want bool) {
 		"subscription_purchases_period_bi",
 		"subscription_purchases_immutable_bud",
 		"subscription_purchases_align_ai",
+		"tariffs_code_immutable_bu",
 	} {
 		assertCatalog(t, conn, `
 			SELECT EXISTS (
@@ -220,6 +226,7 @@ func assertBilling(t *testing.T, dsn string, want bool) {
 				SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1
 			)`, name)
 	}
+	assertSnapshotKey(t, conn)
 }
 
 func assertCatalog(t *testing.T, conn *pgx.Conn, query, name string) {
@@ -231,6 +238,72 @@ func assertCatalog(t *testing.T, conn *pgx.Conn, query, name string) {
 	if !exists {
 		t.Fatalf("missing %s", name)
 	}
+}
+
+func assertSnapshotKey(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	mustBool(t, conn, `
+		WITH fk AS (
+			SELECT conrelid, confrelid, conkey, confkey
+			  FROM pg_constraint
+			 WHERE conname = 'subscription_purchases_order_snapshot_fkey'
+		),
+		pairs AS (
+			SELECT s.ordinality,
+			       sa.attname AS src_name,
+			       da.attname AS dst_name,
+			       sa.atttypid = da.atttypid AND sa.atttypmod = da.atttypmod AS same_type,
+			       sa.attnotnull AS src_not_null
+			  FROM fk
+			  JOIN LATERAL unnest(fk.conkey) WITH ORDINALITY AS s(attnum, ordinality) ON true
+			  JOIN LATERAL unnest(fk.confkey) WITH ORDINALITY AS d(attnum, ordinality)
+			    ON d.ordinality = s.ordinality
+			  JOIN pg_attribute sa ON sa.attrelid = fk.conrelid AND sa.attnum = s.attnum
+			  JOIN pg_attribute da ON da.attrelid = fk.confrelid AND da.attnum = d.attnum
+		)
+		SELECT count(*) = 10
+		   AND bool_and(same_type)
+		   AND bool_and(src_not_null)
+		   AND bool_and(
+		        (ordinality = 1 AND src_name = 'payment_order_id' AND dst_name = 'id')
+		     OR (ordinality = 2 AND src_name = 'subscription_id' AND dst_name = 'subscription_id')
+		     OR (ordinality = 3 AND src_name = 'tariff_id' AND dst_name = 'tariff_id')
+		     OR (ordinality = 4 AND src_name = 'tariff_code' AND dst_name = 'tariff_code')
+		     OR (ordinality = 5 AND src_name = 'price_minor' AND dst_name = 'price_minor')
+		     OR (ordinality = 6 AND src_name = 'currency' AND dst_name = 'currency')
+		     OR (ordinality = 7 AND src_name = 'duration_unit' AND dst_name = 'duration_unit')
+		     OR (ordinality = 8 AND src_name = 'duration_count' AND dst_name = 'duration_count')
+		     OR (ordinality = 9 AND src_name = 'max_devices' AND dst_name = 'max_devices')
+		     OR (ordinality = 10 AND src_name = 'max_concurrent_connections' AND dst_name = 'max_concurrent_connections')
+		   )
+		  FROM pairs`)
+	mustBool(t, conn, `
+		WITH fk AS (
+			SELECT conrelid, confrelid, conkey, confkey
+			  FROM pg_constraint
+			 WHERE conname = 'payment_orders_subscription_user_fkey'
+		),
+		pairs AS (
+			SELECT s.ordinality, sa.attname AS src_name, da.attname AS dst_name, sa.attnotnull
+			  FROM fk
+			  JOIN LATERAL unnest(fk.conkey) WITH ORDINALITY AS s(attnum, ordinality) ON true
+			  JOIN LATERAL unnest(fk.confkey) WITH ORDINALITY AS d(attnum, ordinality)
+			    ON d.ordinality = s.ordinality
+			  JOIN pg_attribute sa ON sa.attrelid = fk.conrelid AND sa.attnum = s.attnum
+			  JOIN pg_attribute da ON da.attrelid = fk.confrelid AND da.attnum = d.attnum
+		)
+		SELECT count(*) = 2
+		   AND bool_and(
+		        (ordinality = 1 AND src_name = 'subscription_id' AND dst_name = 'id' AND NOT attnotnull)
+		     OR (ordinality = 2 AND src_name = 'user_id' AND dst_name = 'user_id' AND attnotnull)
+		   )
+		  FROM pairs`)
+	mustBool(t, conn, `
+		SELECT attnotnull
+		  FROM pg_attribute
+		 WHERE attrelid = 'subscription_purchases'::regclass
+		   AND attname = 'subscription_id'
+		   AND NOT attisdropped`)
 }
 
 func assertPurchaseRules(t *testing.T, dsn string) {
@@ -247,15 +320,24 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		user1    = "00000000-0000-4000-8000-000000000001"
 		user2    = "00000000-0000-4000-8000-000000000002"
 		user3    = "00000000-0000-4000-8000-000000000003"
+		user4    = "00000000-0000-4000-8000-000000000004"
 		tariffID = "00000000-0000-4000-8000-000000000010"
+		tariff2  = "00000000-0000-4000-8000-000000000013"
 		sub1     = "00000000-0000-4000-8000-000000000101"
 		sub2     = "00000000-0000-4000-8000-000000000102"
+		sub3     = "00000000-0000-4000-8000-000000000105"
+		sub4     = "00000000-0000-4000-8000-000000000114"
 		order1   = "00000000-0000-4000-8000-000000000201"
 		order2   = "00000000-0000-4000-8000-000000000202"
 		order9   = "00000000-0000-4000-8000-000000000290"
+		bareOrd  = "00000000-0000-4000-8000-000000000280"
 		buy1     = "00000000-0000-4000-8000-000000000301"
 		buy2     = "00000000-0000-4000-8000-000000000302"
 		buy9     = "00000000-0000-4000-8000-000000000390"
+		ordA     = "00000000-0000-4000-8000-000000000221"
+		ordB     = "00000000-0000-4000-8000-000000000222"
+		buyA     = "00000000-0000-4000-8000-000000000321"
+		buyB     = "00000000-0000-4000-8000-000000000322"
 		shortOrd = "00000000-0000-4000-8000-000000000211"
 		shortBuy = "00000000-0000-4000-8000-000000000311"
 		renewOrd = "00000000-0000-4000-8000-000000000212"
@@ -265,6 +347,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 	mustExec(t, conn, userSQL(user1, "buyer-1@example.com"))
 	mustExec(t, conn, userSQL(user2, "buyer-2@example.com"))
 	mustExec(t, conn, userSQL(user3, "buyer-3@example.com"))
+	mustExec(t, conn, userSQL(user4, "buyer-4@example.com"))
 	mustExec(t, conn, `
 		INSERT INTO tariffs (
 			id, code, name, price_minor, currency, duration_unit, duration_count,
@@ -273,24 +356,73 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 			'`+tariffID+`', 'month-3', 'Month', 9900, 'RUB', 'month', 1, 3, 2, true,
 			transaction_timestamp(), transaction_timestamp()
 		)`)
+	mustExec(t, conn, `
+		INSERT INTO tariffs (
+			id, code, name, price_minor, currency, duration_unit, duration_count,
+			max_devices, max_concurrent_connections, is_public, created_at, updated_at
+		) VALUES (
+			'`+tariff2+`', 'month-5', 'Month five', 15000, 'RUB', 'month', 1, 5, 3, true,
+			transaction_timestamp(), transaction_timestamp()
+		)`)
+	expectExec(t, conn, "23514", "tariffs.code cannot be changed", `
+		UPDATE tariffs SET code = 'year-9', updated_at = transaction_timestamp() WHERE id = '`+tariffID+`'`)
+	kept := begin(t, conn)
+	mustExecTx(t, kept, `
+		UPDATE tariffs
+		   SET code = 'month-3',
+		       name = 'Month plus',
+		       price_minor = 10900,
+		       duration_count = 2,
+		       max_devices = 4,
+		       max_concurrent_connections = 1,
+		       is_public = false,
+		       updated_at = transaction_timestamp()
+		 WHERE id = '`+tariffID+`'`)
+	mustExecTx(t, kept, `
+		UPDATE tariffs
+		   SET name = 'Month', updated_at = transaction_timestamp()
+		 WHERE id = '`+tariffID+`'`)
+	mustBoolTx(t, kept, `
+		SELECT code = 'month-3'
+		   AND name = 'Month'
+		   AND price_minor = 10900
+		   AND duration_count = 2
+		   AND max_devices = 4
+		   AND max_concurrent_connections = 1
+		   AND is_public = false
+		  FROM tariffs WHERE id = '`+tariffID+`'`)
+	if err := kept.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	expectTx(t, conn, "23503", "subscription_purchases_order_snapshot_fkey",
+		orderSQL(order9, user1, "order-before-link"),
+		subscriptionSQL(sub1, user1, tariffID, 9900, "month", 1, 3, 2, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		purchaseSQL(buy9, sub1, order9, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+	)
 
 	first := begin(t, conn)
 	mustExecTx(t, first, orderSQL(order1, user1, "order-1"))
-	mustExecTx(t, first, `
-		INSERT INTO subscriptions (
-			id, user_id, tariff_id, status, price_minor, currency, duration_unit, duration_count,
-			max_devices, max_concurrent_connections, period_start, period_end, created_at, updated_at
-		) VALUES (
-			'`+sub1+`', '`+user1+`', '`+tariffID+`', 'active', 9900, 'RUB', 'month', 1, 3, 2,
-			transaction_timestamp(), transaction_timestamp() + interval '30 days',
-			transaction_timestamp(), transaction_timestamp()
-		)`)
+	mustExecTx(t, first, subscriptionSQL(sub1, user1, tariffID, 9900, "month", 1, 3, 2, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"))
+	mustExecTx(t, first, linkOrderSQL(order1, sub1))
 	mustExecTx(t, first, purchaseSQL(buy1, sub1, order1, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"))
 	mustBoolTx(t, first, `
 		SELECT period_start = transaction_timestamp()
 		   AND period_end = transaction_timestamp() + interval '30 days'
 		  FROM subscriptions WHERE id = '`+sub1+`'`)
 	commit(t, first)
+
+	expectCommit(t, conn, "23514", "snapshot must match",
+		orderSQL(order9, user3, "order-changed-snapshot"),
+		subscriptionSQL(sub3, user3, tariffID, 9900, "month", 1, 3, 2, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		linkOrderSQL(order9, sub3),
+		purchaseSQL(buy9, sub3, order9, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		`UPDATE subscriptions SET max_devices = 9, updated_at = transaction_timestamp() WHERE id = '`+sub3+`'`,
+	)
+	expectTx(t, conn, "23503", "payment_orders_subscription_user_fkey",
+		orderSQL(bareOrd, user2, "order-other-user"),
+		`UPDATE payment_orders SET subscription_id = '`+sub1+`', updated_at = transaction_timestamp() WHERE id = '`+bareOrd+`'`,
+	)
 
 	expectTx(t, conn, "23514", "first purchase",
 		orderSQL(order9, user1, "order-mismatch"),
@@ -316,19 +448,11 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 	)
 
 	extension := begin(t, conn)
-	mustExecTx(t, extension, orderSQL(order2, user1, "order-2"))
-	mustExecTx(t, extension, `
-		INSERT INTO subscription_purchases (
-			id, subscription_id, payment_order_id, tariff_id, tariff_code,
-			price_minor, currency, duration_unit, duration_count,
-			max_devices, max_concurrent_connections, period_start, period_end, created_at
-		)
-		SELECT
-			'`+buy2+`', s.id, '`+order2+`', s.tariff_id, 'month-3',
-			9900, 'RUB', 'month', 1, 5, 3,
-			s.period_end, s.period_end + interval '30 days', transaction_timestamp()
-		FROM subscriptions s
-		WHERE s.id = '`+sub1+`'`)
+	mustExecTx(t, extension, orderInsert(order2, user1, "", "order-2", "9900", "month", "1", "5", "3"))
+	mustExecTx(t, extension, linkOrderSQL(order2, sub1))
+	mustExecTx(t, extension, purchaseCustom(buy2, sub1, order2, tariffID, "month-3", "9900", "RUB", "month", "1", "5", "3",
+		"(SELECT period_end FROM subscriptions WHERE id = '"+sub1+"')",
+		"(SELECT period_end FROM subscriptions WHERE id = '"+sub1+"') + interval '30 days'"))
 	mustExecTx(t, extension, `
 		UPDATE subscriptions
 		   SET period_end = period_end + interval '30 days',
@@ -336,13 +460,18 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		 WHERE id = '`+sub1+`'`)
 	commit(t, extension)
 	mustBool(t, conn, `
-		SELECT s.period_end = max(p.period_end)
-		   AND min(p.period_end) FILTER (WHERE p.id = '`+buy1+`')
-		     = min(p.period_start) FILTER (WHERE p.id = '`+buy2+`')
+		SELECT s.period_start = p1.period_start
+		   AND s.period_end = p2.period_end
+		   AND s.price_minor = 9900
+		   AND s.max_devices = 3
+		   AND s.max_concurrent_connections = 2
+		   AND p2.max_devices = 5
+		   AND p2.max_concurrent_connections = 3
+		   AND p2.period_start = p1.period_end
 		  FROM subscriptions s
-		  JOIN subscription_purchases p ON p.subscription_id = s.id
-		 WHERE s.id = '`+sub1+`'
-		 GROUP BY s.period_end`)
+		  JOIN subscription_purchases p1 ON p1.id = '`+buy1+`'
+		  JOIN subscription_purchases p2 ON p2.id = '`+buy2+`'
+		 WHERE s.id = '`+sub1+`'`)
 
 	expectTx(t, conn, "23514", "cannot start after period_end",
 		orderSQL(order9, user1, "order-gap"),
@@ -359,6 +488,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 	)
 	expectCommit(t, conn, "23514", "committed subscription period_end",
 		orderSQL(order9, user1, "order-no-shift"),
+		linkOrderSQL(order9, sub1),
 		purchaseFromSubscription(buy9, sub1, order9, "s.period_end", "s.period_end + interval '30 days'"),
 	)
 
@@ -370,6 +500,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 	expectTx(t, conn, "23P01", "subscription_purchases_period_excl",
 		`ALTER TABLE subscription_purchases DISABLE TRIGGER subscription_purchases_period_bi`,
 		orderSQL(order9, user1, "order-exclude"),
+		linkOrderSQL(order9, sub1),
 		`
 		INSERT INTO subscription_purchases (
 			id, subscription_id, payment_order_id, tariff_id, tariff_code,
@@ -395,26 +526,51 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 			id, user_id, tariff_id, status, price_minor, currency, duration_unit, duration_count,
 			max_devices, max_concurrent_connections, period_start, period_end, created_at, updated_at
 		) VALUES (
-			'`+sub2+`', '`+user2+`', '`+tariffID+`', 'active', 9900, 'RUB', 'day', 1, 3, 2,
+			'`+sub2+`', '`+user2+`', '`+tariffID+`', 'active', 9900, 'RUB', 'month', 1, 3, 2,
 			transaction_timestamp(), transaction_timestamp() + interval '1 second',
 			transaction_timestamp(), transaction_timestamp()
 		)`)
+	mustExecTx(t, short, linkOrderSQL(shortOrd, sub2))
 	mustExecTx(t, short, purchaseSQL(shortBuy, sub2, shortOrd, "transaction_timestamp()", "transaction_timestamp() + interval '1 second'"))
 	commit(t, short)
 	time.Sleep(1500 * time.Millisecond)
 
 	expectTx(t, conn, "23514", "must not start before",
 		orderSQL(order9, user2, "order-early"),
+		linkOrderSQL(order9, sub2),
 		purchaseSQL(buy9, sub2, order9, "transaction_timestamp() - interval '1 second'", "transaction_timestamp() + interval '30 days'"),
 	)
 	expectTx(t, conn, "23514", "must not start after",
 		orderSQL(order9, user2, "order-late"),
+		linkOrderSQL(order9, sub2),
 		purchaseSQL(buy9, sub2, order9, "transaction_timestamp() + interval '1 second'", "transaction_timestamp() + interval '30 days'"),
+	)
+	expectCommit(t, conn, "23514", "continuous purchase chain",
+		orderSQL(order9, user2, "order-expire-start"),
+		linkOrderSQL(order9, sub2),
+		purchaseSQL(buy9, sub2, order9, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		`UPDATE subscriptions
+		    SET period_end = transaction_timestamp() + interval '30 days',
+		        updated_at = transaction_timestamp()
+		  WHERE id = '`+sub2+`'`,
+	)
+	expectCommit(t, conn, "23514", "snapshot must match",
+		orderInsert(order9, user2, "", "order-expire-snapshot", "15000", "month", "1", "5", "3"),
+		linkOrderSQL(order9, sub2),
+		purchaseCustom(buy9, sub2, order9, tariffID, "month-3", "15000", "RUB", "month", "1", "5", "3",
+			"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		`UPDATE subscriptions
+		    SET period_start = transaction_timestamp(),
+		        period_end = transaction_timestamp() + interval '30 days',
+		        updated_at = transaction_timestamp()
+		  WHERE id = '`+sub2+`'`,
 	)
 
 	renewed := begin(t, conn)
-	mustExecTx(t, renewed, orderSQL(renewOrd, user2, "order-renew"))
-	mustExecTx(t, renewed, purchaseSQL(renewBuy, sub2, renewOrd, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"))
+	mustExecTx(t, renewed, orderInsert(renewOrd, user2, "", "order-renew", "15000", "month", "1", "5", "3"))
+	mustExecTx(t, renewed, linkOrderSQL(renewOrd, sub2))
+	mustExecTx(t, renewed, purchaseCustom(renewBuy, sub2, renewOrd, tariffID, "month-3", "15000", "RUB", "month", "1", "5", "3",
+		"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"))
 	mustBoolTx(t, renewed, `
 		SELECT p.period_start = transaction_timestamp()
 		   AND p.period_start > prev.period_end
@@ -425,9 +581,22 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		UPDATE subscriptions
 		   SET period_start = transaction_timestamp(),
 		       period_end = transaction_timestamp() + interval '30 days',
+		       price_minor = 15000,
+		       max_devices = 5,
+		       max_concurrent_connections = 3,
 		       updated_at = transaction_timestamp()
 		 WHERE id = '`+sub2+`'`)
 	commit(t, renewed)
+	mustBool(t, conn, `
+		SELECT s.period_start = p.period_start
+		   AND s.period_end = p.period_end
+		   AND s.price_minor = 15000
+		   AND s.max_devices = 5
+		   AND s.max_concurrent_connections = 3
+		   AND s.tariff_id = p.tariff_id
+		  FROM subscriptions s
+		  JOIN subscription_purchases p ON p.id = '`+renewBuy+`'
+		 WHERE s.id = '`+sub2+`'`)
 
 	expectExec(t, conn, "23514", "tariffs_price_minor_chk", `
 		INSERT INTO tariffs (
@@ -466,6 +635,7 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		)`)
 	expectTx(t, conn, "23514", "subscription_purchases_price_minor_chk",
 		orderSQL(order9, user1, "order-zero-purchase"),
+		linkOrderSQL(order9, sub1),
 		`
 		INSERT INTO subscription_purchases (
 			id, subscription_id, payment_order_id, tariff_id, tariff_code,
@@ -478,10 +648,126 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 			s.period_end, s.period_end + interval '30 days', transaction_timestamp()
 		FROM subscriptions s
 		WHERE s.id = '`+sub1+`'`)
+	expectTx(t, conn, "23502", "tariff_code",
+		orderSQL(order9, user1, "order-null-code"),
+		linkOrderSQL(order9, sub1),
+		`
+		INSERT INTO subscription_purchases (
+			id, subscription_id, payment_order_id, tariff_id, tariff_code,
+			price_minor, currency, duration_unit, duration_count,
+			max_devices, max_concurrent_connections, period_start, period_end, created_at
+		)
+		SELECT
+			'`+buy9+`', s.id, '`+order9+`', s.tariff_id, NULL,
+			9900, 'RUB', 'month', 1, 3, 2,
+			s.period_end, s.period_end + interval '30 days', transaction_timestamp()
+		FROM subscriptions s
+		WHERE s.id = '`+sub1+`'`)
+	extensionStart := "(SELECT period_end FROM subscriptions WHERE id = '" + sub1 + "')"
+	extensionEnd := extensionStart + " + interval '30 days'"
+	expectTx(t, conn, "23503", "subscription_purchases_order_snapshot_fkey",
+		orderSQL(order9, user1, "order-bad-tariff"),
+		linkOrderSQL(order9, sub1),
+		purchaseCustom(buy9, sub1, order9, tariff2, "month-3", "9900", "RUB", "month", "1", "3", "2", extensionStart, extensionEnd),
+	)
+	expectTx(t, conn, "23503", "subscription_purchases_order_snapshot_fkey",
+		orderSQL(order9, user1, "order-bad-code"),
+		linkOrderSQL(order9, sub1),
+		purchaseCustom(buy9, sub1, order9, tariffID, "other", "9900", "RUB", "month", "1", "3", "2", extensionStart, extensionEnd),
+	)
+	expectTx(t, conn, "23503", "subscription_purchases_order_snapshot_fkey",
+		orderSQL(order9, user1, "order-bad-price"),
+		linkOrderSQL(order9, sub1),
+		purchaseCustom(buy9, sub1, order9, tariffID, "month-3", "100", "RUB", "month", "1", "3", "2", extensionStart, extensionEnd),
+	)
+	expectTx(t, conn, "23503", "subscription_purchases_order_snapshot_fkey",
+		orderSQL(order9, user1, "order-bad-currency"),
+		linkOrderSQL(order9, sub1),
+		purchaseCustom(buy9, sub1, order9, tariffID, "month-3", "9900", "USD", "month", "1", "3", "2", extensionStart, extensionEnd),
+	)
+	expectTx(t, conn, "23503", "subscription_purchases_order_snapshot_fkey",
+		orderSQL(order9, user1, "order-bad-duration"),
+		linkOrderSQL(order9, sub1),
+		purchaseCustom(buy9, sub1, order9, tariffID, "month-3", "9900", "RUB", "year", "1", "3", "2", extensionStart, extensionEnd),
+	)
+	expectTx(t, conn, "23503", "subscription_purchases_order_snapshot_fkey",
+		orderSQL(order9, user1, "order-bad-limit"),
+		linkOrderSQL(order9, sub1),
+		purchaseCustom(buy9, sub1, order9, tariffID, "month-3", "9900", "RUB", "month", "1", "9", "2", extensionStart, extensionEnd),
+	)
+
+	expectCommit(t, conn, "23514", "snapshot must match",
+		subscriptionSQL(sub4, user4, tariffID, 9900, "month", 1, 3, 2, "transaction_timestamp() - interval '30 days'", "transaction_timestamp() + interval '30 days'"),
+		orderInsert(ordA, user4, sub4, "order-boundary-a", "9900", "month", "1", "3", "2"),
+		orderInsert(ordB, user4, sub4, "order-boundary-b", "15000", "month", "1", "5", "3"),
+		`ALTER TABLE subscription_purchases DISABLE TRIGGER subscription_purchases_period_bi`,
+		purchaseCustom(buyA, sub4, ordA, tariffID, "month-3", "9900", "RUB", "month", "1", "3", "2",
+			"transaction_timestamp() - interval '30 days'", "transaction_timestamp()"),
+		purchaseCustom(buyB, sub4, ordB, tariffID, "month-3", "15000", "RUB", "month", "1", "5", "3",
+			"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+	)
+	expectCommit(t, conn, "23514", "continuous purchase chain",
+		subscriptionSQL(sub4, user4, tariffID, 15000, "month", 1, 5, 3, "transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+		orderInsert(ordA, user4, sub4, "order-boundary-a", "9900", "month", "1", "3", "2"),
+		orderInsert(ordB, user4, sub4, "order-boundary-b", "15000", "month", "1", "5", "3"),
+		`ALTER TABLE subscription_purchases DISABLE TRIGGER subscription_purchases_period_bi`,
+		purchaseCustom(buyA, sub4, ordA, tariffID, "month-3", "9900", "RUB", "month", "1", "3", "2",
+			"transaction_timestamp() - interval '30 days'", "transaction_timestamp()"),
+		purchaseCustom(buyB, sub4, ordB, tariffID, "month-3", "15000", "RUB", "month", "1", "5", "3",
+			"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"),
+	)
+	boundary := begin(t, conn)
+	mustExecTx(t, boundary, subscriptionSQL(sub4, user4, tariffID, 15000, "month", 1, 5, 3,
+		"transaction_timestamp() - interval '30 days'", "transaction_timestamp() + interval '30 days'"))
+	mustExecTx(t, boundary, orderInsert(ordA, user4, sub4, "order-boundary-a", "9900", "month", "1", "3", "2"))
+	mustExecTx(t, boundary, orderInsert(ordB, user4, sub4, "order-boundary-b", "15000", "month", "1", "5", "3"))
+	mustExecTx(t, boundary, `ALTER TABLE subscription_purchases DISABLE TRIGGER subscription_purchases_period_bi`)
+	mustExecTx(t, boundary, purchaseCustom(buyA, sub4, ordA, tariffID, "month-3", "9900", "RUB", "month", "1", "3", "2",
+		"transaction_timestamp() - interval '30 days'", "transaction_timestamp()"))
+	mustExecTx(t, boundary, purchaseCustom(buyB, sub4, ordB, tariffID, "month-3", "15000", "RUB", "month", "1", "5", "3",
+		"transaction_timestamp()", "transaction_timestamp() + interval '30 days'"))
+	mustBoolTx(t, boundary, `
+		SELECT period_start = transaction_timestamp()
+		   AND period_end > transaction_timestamp()
+		  FROM subscription_purchases WHERE id = '`+buyB+`'`)
+	mustBoolTx(t, boundary, `
+		SELECT NOT (period_start <= transaction_timestamp() AND period_end > transaction_timestamp())
+		  FROM subscription_purchases WHERE id = '`+buyA+`'`)
+	mustBoolTx(t, boundary, `
+		SELECT count(*) = 1
+		  FROM subscription_purchases
+		 WHERE subscription_id = '`+sub4+`'
+		   AND period_start <= transaction_timestamp()
+		   AND period_end > transaction_timestamp()
+		   AND id = '`+buyB+`'`)
+	commit(t, boundary)
+	mustExec(t, conn, `ALTER TABLE subscription_purchases ENABLE TRIGGER subscription_purchases_period_bi`)
+	mustBool(t, conn, `
+		SELECT s.period_start = a.period_start
+		   AND s.period_end = b.period_end
+		   AND s.price_minor = b.price_minor
+		   AND s.max_devices = b.max_devices
+		   AND s.max_concurrent_connections = b.max_concurrent_connections
+		   AND a.period_end = b.period_start
+		  FROM subscriptions s
+		  JOIN subscription_purchases a ON a.id = '`+buyA+`'
+		  JOIN subscription_purchases b ON b.id = '`+buyB+`'
+		 WHERE s.id = '`+sub4+`'`)
+	mustBool(t, conn, `
+		SELECT tgenabled = 'O'
+		  FROM pg_trigger
+		 WHERE tgname = 'subscription_purchases_period_bi'`)
+
+	mustExec(t, conn, orderSQL(bareOrd, user3, "order-no-sub"))
 	expectExec(t, conn, "23514", "payment_orders_succeeded_subscription_chk", `
 		UPDATE payment_orders
 		   SET status = 'succeeded', updated_at = transaction_timestamp()
+		 WHERE id = '`+bareOrd+`'`)
+	mustExec(t, conn, `
+		UPDATE payment_orders
+		   SET status = 'succeeded', updated_at = transaction_timestamp()
 		 WHERE id = '`+order1+`'`)
+	mustBool(t, conn, `SELECT status = 'succeeded' AND subscription_id = '`+sub1+`' FROM payment_orders WHERE id = '`+order1+`'`)
 	mustBool(t, conn, `SELECT count(*) = 2 FROM subscription_purchases WHERE subscription_id = '`+sub1+`'`)
 	mustBool(t, conn, `SELECT count(*) = 2 FROM subscription_purchases WHERE subscription_id = '`+sub2+`'`)
 }
@@ -493,19 +779,50 @@ func userSQL(id, email string) string {
 }
 
 func orderSQL(id, userID, key string) string {
+	return orderInsert(id, userID, "", key, "9900", "month", "1", "3", "2")
+}
+
+func orderInsert(id, userID, subID, key, price, unit, count, devices, connections string) string {
+	sub := "NULL"
+	if subID != "" {
+		sub = "'" + subID + "'"
+	}
 	return `
 		INSERT INTO payment_orders (
-			id, user_id, tariff_id, tariff_code, provider, idempotency_key, request_hash,
+			id, user_id, subscription_id, tariff_id, tariff_code, provider, idempotency_key, request_hash,
 			price_minor, currency, duration_unit, duration_count, max_devices,
 			max_concurrent_connections, status, created_at, updated_at
 		) VALUES (
-			'` + id + `', '` + userID + `', '00000000-0000-4000-8000-000000000010', 'month-3', 'test', '` + key + `',
-			decode(repeat('ab', 32), 'hex'), 9900, 'RUB', 'month', 1, 3, 2, 'created',
+			'` + id + `', '` + userID + `', ` + sub + `, '00000000-0000-4000-8000-000000000010', 'month-3', 'test', '` + key + `',
+			decode(repeat('ab', 32), 'hex'), ` + price + `, 'RUB', '` + unit + `', ` + count + `, ` + devices + `, ` + connections + `, 'created',
 			transaction_timestamp(), transaction_timestamp()
 		)`
 }
 
+func linkOrderSQL(orderID, subID string) string {
+	return `UPDATE payment_orders SET subscription_id = '` + subID + `', updated_at = transaction_timestamp() WHERE id = '` + orderID + `'`
+}
+
+func subscriptionSQL(id, userID, tariffID string, price int, unit string, count, devices, connections int, startExpr, endExpr string) string {
+	return `
+		INSERT INTO subscriptions (
+			id, user_id, tariff_id, status, price_minor, currency, duration_unit, duration_count,
+			max_devices, max_concurrent_connections, period_start, period_end, created_at, updated_at
+		) VALUES (
+			'` + id + `', '` + userID + `', '` + tariffID + `', 'active', ` + itoa(price) + `, 'RUB', '` + unit + `', ` + itoa(count) + `, ` + itoa(devices) + `, ` + itoa(connections) + `,
+			` + startExpr + `, ` + endExpr + `, transaction_timestamp(), transaction_timestamp()
+		)`
+}
+
+func itoa(value int) string {
+	return fmt.Sprintf("%d", value)
+}
+
 func purchaseSQL(id, subscriptionID, orderID, startExpr, endExpr string) string {
+	return purchaseCustom(id, subscriptionID, orderID, "00000000-0000-4000-8000-000000000010", "month-3", "9900", "RUB", "month", "1", "3", "2", startExpr, endExpr)
+}
+
+func purchaseCustom(id, subscriptionID, orderID, tariffID, code, price, currency, unit, count, devices, connections, startExpr, endExpr string) string {
 	return `
 		INSERT INTO subscription_purchases (
 			id, subscription_id, payment_order_id, tariff_id, tariff_code,
@@ -513,8 +830,8 @@ func purchaseSQL(id, subscriptionID, orderID, startExpr, endExpr string) string 
 			max_devices, max_concurrent_connections, period_start, period_end, created_at
 		) VALUES (
 			'` + id + `', '` + subscriptionID + `', '` + orderID + `',
-			'00000000-0000-4000-8000-000000000010', 'month-3',
-			9900, 'RUB', 'month', 1, 3, 2,
+			'` + tariffID + `', '` + code + `',
+			` + price + `, '` + currency + `', '` + unit + `', ` + count + `, ` + devices + `, ` + connections + `,
 			` + startExpr + `, ` + endExpr + `, transaction_timestamp()
 		)`
 }

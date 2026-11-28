@@ -66,7 +66,7 @@
 
 | Колонка | Ограничение |
 | --- | --- |
-| `code` | уникален |
+| `code` | уникален и неизменяем: `BEFORE UPDATE OF code` отклоняет другое значение |
 | `name` | обязателен |
 | `price_minor` | больше нуля |
 | `currency` | обязателен |
@@ -80,7 +80,7 @@
 
 ## subscriptions
 
-Одна строка на пользователя. `user_id` уникален.
+Одна строка на пользователя. `user_id` уникален. Пара `(id, user_id)` уникальна и служит целью составного внешнего ключа заказа.
 
 Снимок: `tariff_id`, `price_minor` больше нуля, `currency`, `duration_unit`, `duration_count`, `max_devices`, `max_concurrent_connections`, `period_start`, `period_end`. `period_start < period_end`. `tariff_id` — ссылка для витрины и может указывать на уже изменённый шаблон. `status`: `pending`, `active`, `expired`, `revoked`. Этап 3 записывает `active` и `expired`; `pending` и `revoked` остаются в CHECK.
 
@@ -102,7 +102,16 @@
 - Действующая подписка, `transaction_timestamp() < period_end`: начало новой покупки равно `period_end`. Позже — дыра, раньше — пересечение.
 - После истечения, `transaction_timestamp() >= period_end`: начало равно `transaction_timestamp()`. Раньше и позже нельзя.
 
-Отложенная проверка при `COMMIT` отвергает транзакцию, если `subscriptions.period_end` не равен концу последней покупки. Индекс `(subscription_id, period_end)`.
+Покупка ссылается на заказ составным ключом `(payment_order_id, subscription_id, tariff_id, tariff_code, price_minor, currency, duration_unit, duration_count, max_devices, max_concurrent_connections)`. Все эти колонки покупки обязательны, поэтому пустое значение не пропускает проверку. Снимок сравнивается с заказом, не с текущей строкой тарифа. Заказ получает `subscription_id` до вставки покупки. Статус `succeeded` по-прежнему ставится в конце транзакции.
+
+Отложенная проверка при `COMMIT` требует:
+
+- `subscriptions.period_end` равен максимальному `period_end` покупок;
+- ровно одна покупка покрывает `transaction_timestamp()` по полуинтервалу `[period_start, period_end)`: начало входит, конец нет, покупка на стыке уже покрывает этот момент;
+- снимок подписки совпадает с этой покрывающей покупкой;
+- `subscriptions.period_start` равен началу непрерывной цепочки, в которую входит покрывающая покупка.
+
+При продлении покрывающей остаётся прежняя покупка, поэтому снимок и `period_start` не меняются. После истечения покрывающей становится новая покупка, и до `COMMIT` нужно записать её снимок и границы. Статус подписки эта проверка не трогает. Индекс `(subscription_id, period_end)`.
 
 ## activation_keys
 
@@ -189,7 +198,7 @@
 
 ## payment_orders
 
-Заказ создаётся до оплаты. `subscription_id` пуст, пока подписки ещё нет, и обязателен при статусе `succeeded`.
+Заказ создаётся до оплаты. `subscription_id` пуст, пока подписки ещё нет, и обязателен при статусе `succeeded`. Пара `(subscription_id, user_id)` ссылается на `(id, user_id)` подписки: пустая ссылка допустима, чужая подписка нет. Уникален снимок `(id, subscription_id, tariff_id, tariff_code, price_minor, currency, duration_unit, duration_count, max_devices, max_concurrent_connections)`.
 
 | Колонка | Ограничение |
 | --- | --- |
