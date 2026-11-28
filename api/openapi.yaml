@@ -3,7 +3,7 @@ info:
   title: AEXVA API
   version: 0.1.0
   description: >
-    Фундамент control plane. Доменных методов ещё нет.
+    Control plane. Сейчас опубликованы проверка процесса и учётные записи.
     Секреты и параметры VPN в этот контракт не входят.
 paths:
   /healthz:
@@ -34,6 +34,103 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Status"
+  /v1/auth/register:
+    post:
+      operationId: register
+      summary: Регистрация и первая сессия
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "201":
+          description: Сессия создана
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "409":
+          description: Почта уже занята
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/auth/login:
+    post:
+      operationId: login
+      summary: Вход
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "200":
+          description: Сессия создана
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "401":
+          description: Почта, пароль или блокировка дают один и тот же ответ
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/auth/refresh:
+    post:
+      operationId: refreshSession
+      summary: Ротация access, refresh и CSRF
+      parameters:
+        - in: header
+          name: X-CSRF-Token
+          schema: {type: string}
+        - in: header
+          name: Origin
+          schema: {type: string}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: {type: string}
+      responses:
+        "200":
+          description: Новая пара. Для сайта refresh остаётся в cookie
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+  /v1/auth/logout:
+    post:
+      operationId: logout
+      summary: Отзыв текущей сессии
+      responses:
+        "204":
+          description: Сессия отозвана
+  /v1/auth/logout-all:
+    post:
+      operationId: logoutAll
+      summary: Отзыв всех сессий по access-токену
+      responses:
+        "204":
+          description: Сессии отозваны
+  /v1/me:
+    get:
+      operationId: getMe
+      summary: Текущий пользователь
+      responses:
+        "200":
+          description: Профиль без секретов
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Profile"
 components:
   schemas:
     Status:
@@ -43,3 +140,36 @@ components:
         status:
           type: string
           examples: [ok, ready, unavailable]
+    Credentials:
+      type: object
+      required: [email, password, client_type]
+      properties:
+        email: {type: string}
+        password: {type: string}
+        client_type: {type: string, enum: [web, app]}
+    Session:
+      type: object
+      required: [user_id, access_token, access_expires_at]
+      properties:
+        user_id: {type: string, format: uuid}
+        email: {type: string}
+        access_token: {type: string}
+        access_expires_at: {type: string, format: date-time}
+        refresh_token: {type: string, description: Только для client_type=app}
+        csrf_token: {type: string, description: Только для client_type=web}
+    Profile:
+      type: object
+      required: [id, email]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}

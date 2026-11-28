@@ -12,7 +12,7 @@ import (
 )
 
 func TestHealthz(t *testing.T) {
-	srv := New(":0", nil, slog.New(slog.DiscardHandler))
+	srv := New(":0", nil, slog.New(slog.DiscardHandler), nil)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
@@ -42,7 +42,7 @@ func TestReadyzWithoutDatabase(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 
-	srv := New(":0", pool, slog.New(slog.DiscardHandler))
+	srv := New(":0", pool, slog.New(slog.DiscardHandler), nil)
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	rec := httptest.NewRecorder()
 

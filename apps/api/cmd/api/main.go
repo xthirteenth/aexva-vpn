@@ -14,6 +14,7 @@ import (
 	applog "github.com/aexva/vpn/apps/api/internal/platform/log"
 	"github.com/aexva/vpn/apps/api/internal/platform/migrate"
 	"github.com/aexva/vpn/apps/api/internal/platform/postgres"
+	"github.com/aexva/vpn/apps/api/internal/users"
 )
 
 func main() {
@@ -49,7 +50,17 @@ func run() error {
 	}
 	defer pool.Close()
 
-	srv := httpserver.New(cfg.HTTPAddr, pool, logger)
+	auth := users.NewService(users.NewStore(pool), logger, users.Options{
+		AccessTTL:      cfg.AccessTTL,
+		RefreshTTL:     cfg.RefreshTTL,
+		ReuseGrace:     cfg.RefreshReuseGrace,
+		PairLimit:      cfg.LoginPairLimit,
+		IPLimit:        cfg.LoginIPLimit,
+		LimitWindow:    cfg.LoginWindow,
+		AllowedOrigins: originSet(cfg.WebOrigins),
+		CookieSecure:   cfg.CookieSecure,
+	})
+	srv := httpserver.New(cfg.HTTPAddr, pool, logger, users.NewHandler(auth, cfg.CookieSecure).Mount)
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("http server listening", "addr", cfg.HTTPAddr)
@@ -77,4 +88,12 @@ func run() error {
 	}
 	logger.Info("shutdown complete")
 	return nil
+}
+
+func originSet(origins []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		set[origin] = struct{}{}
+	}
+	return set
 }

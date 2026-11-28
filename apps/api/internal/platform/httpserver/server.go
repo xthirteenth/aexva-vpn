@@ -17,14 +17,17 @@ type Server struct {
 	pool *pgxpool.Pool
 }
 
-func New(addr string, pool *pgxpool.Pool, logger *slog.Logger) *Server {
+func New(addr string, pool *pgxpool.Pool, logger *slog.Logger, mount func(*http.ServeMux)) *Server {
 	s := &Server{log: logger, pool: pool}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /readyz", s.readyz)
+	if mount != nil {
+		mount(mux)
+	}
 	s.http = &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           logRequests(logger, mux),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -58,6 +61,27 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeStatus(w, http.StatusOK, "ready")
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
+	if logger == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		logger.Info("http", "method", r.Method, "path", r.URL.Path, "status", rec.status)
+	})
 }
 
 func writeStatus(w http.ResponseWriter, code int, status string) {
