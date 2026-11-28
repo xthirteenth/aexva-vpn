@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/aexva/vpn/apps/api/internal/audit"
+	"github.com/aexva/vpn/apps/api/internal/platform/crypto"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -24,6 +25,7 @@ type Options struct {
 	LimitWindow    time.Duration
 	AllowedOrigins map[string]struct{}
 	CookieSecure   bool
+	Keys           crypto.Root
 }
 
 type Issued struct {

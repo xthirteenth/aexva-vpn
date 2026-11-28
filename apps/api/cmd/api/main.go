@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aexva/vpn/apps/api/internal/platform/config"
+	"github.com/aexva/vpn/apps/api/internal/platform/crypto"
 	"github.com/aexva/vpn/apps/api/internal/platform/httpserver"
 	applog "github.com/aexva/vpn/apps/api/internal/platform/log"
 	"github.com/aexva/vpn/apps/api/internal/platform/migrate"
@@ -50,7 +51,12 @@ func run() error {
 	}
 	defer pool.Close()
 
+	keys, err := crypto.FromEnv()
+	if err != nil {
+		return err
+	}
 	auth := users.NewService(users.NewStore(pool), logger, users.Options{
+		Keys:           keys,
 		AccessTTL:      cfg.AccessTTL,
 		RefreshTTL:     cfg.RefreshTTL,
 		ReuseGrace:     cfg.RefreshReuseGrace,
