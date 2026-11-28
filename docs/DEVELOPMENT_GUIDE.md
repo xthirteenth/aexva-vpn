@@ -1,6 +1,6 @@
 # Руководство разработчика AEXVA VPN
 
-Статус архитектуры: v1.2. Подробности модулей — в [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md). Проект таблиц — в [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md). Прикладного кода, миграций и Compose-файла ещё нет.
+Статус архитектуры: v1.2. Подробности модулей — в [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md). Проект таблиц — в [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md). Фундамент процесса и этап пользователей уже в репозитории. Тарифы и подписки ещё не начаты.
 
 Язык документов — русский. Идентификаторы в коде, схемах и HTTP — английский.
 
@@ -37,7 +37,7 @@
 | `apps/api/internal/delivery` | Lease и профиль подключения |
 | `apps/api/internal/admin` | Администраторы и TOTP |
 | `apps/api/internal/audit` | Дописывание аудита |
-| `apps/api/migrations` | SQL-миграции goose, каталог пока пуст |
+| `apps/api/migrations` | SQL-миграции goose; `0001_users_auth.sql` создаёт пользователей, сессии и аудит |
 | `apps/bot` | Telegram-бот без своей базы |
 | `apps/web` | Сайт и кабинет |
 | `apps/admin` | Отдельное приложение админки |
@@ -118,7 +118,7 @@ go run ./cmd/api migrate up
 go run ./cmd/api
 ```
 
-`GET /healthz` проверяет процесс. `GET /readyz` делает ping PostgreSQL. `migrate up` при пустом `migrations` создаёт только служебную таблицу Goose и не создаёт таблицы продукта из [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md). Эти таблицы — следующий этап.
+`GET /healthz` проверяет процесс. `GET /readyz` делает ping PostgreSQL. `migrate up` применяет `0001_users_auth.sql`: таблицы `users`, `user_sessions` и `audit_log`. Остальные таблицы из [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) эта миграция не создаёт.
 
 Compose публикует PostgreSQL на порт хоста `5433`. Порт `5432` не занимаем: на машине разработчика его может слушать другой PostgreSQL.
 
@@ -128,7 +128,7 @@ Compose публикует PostgreSQL на порт хоста `5433`. Порт 
 
 PostgreSQL 17 — образ в `deploy/compose/docker-compose.yml`. Та же мажорная версия на локальной машине и на сервере. Redis нет.
 
-Миграции — `apps/api/migrations`, номера `0001_name.sql`, у каждой рабочий `Down`. Схему меняет только миграция. Первая миграция собирает таблицы из [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md). Дробить её стоит только если так проще ревью.
+Миграции — `apps/api/migrations`, номера `0001_name.sql`, у каждой рабочий `Down`. Схему меняет только миграция. `0001` — пользователи, сессии и аудит. Следующие миграции добавляют остальные таблицы из [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md), а не переписывают `0001`.
 
 Резервная копия боевой базы — базовая копия и архив WAL в объектное хранилище другого поставщика. Перед публичным запуском восстановление один раз выполняется на чистой машине. Локальный пароль `aexva` допустим только на своей машине.
 
@@ -223,8 +223,8 @@ Lease и смена узла:
 
 ## Порядок реализации
 
-1. Фундамент процесса уже запускается: Compose, пул, Goose, `/healthz`, `/readyz`. Следующая миграция собирает таблицы из [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md).
-2. Учётные записи, сессии, CSRF, подписки и устройства.
+1. Фундамент процесса уже запускается: Compose, пул, Goose, `/healthz`, `/readyz`.
+2. Учётные записи, сессии, CSRF и аудит входа уже реализованы. Подписки и устройства — следующий этап.
 3. Реестр протоколов, узлы, команды и lease.
 4. Тесты лимитов, overlap и блокировок из этого руководства.
 5. Android.

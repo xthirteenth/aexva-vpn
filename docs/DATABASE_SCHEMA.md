@@ -1,6 +1,6 @@
 # Проект схемы PostgreSQL
 
-Статус: проект v1.2. Файлов миграций ещё нет. Первая миграция goose должна реализовать этот документ, а не соседний черновик в коде.
+Статус: проект v1.2. Миграция `apps/api/migrations/0001_users_auth.sql` создаёт `users`, `user_sessions` и `audit_log`. Остальные таблицы этого документа в базе ещё не созданы.
 
 Общие правила:
 
@@ -22,6 +22,7 @@
 | `telegram_user_id` | уникален, если заполнен |
 | `status` | `active` или `blocked` |
 | `created_at` | обязателен |
+| `updated_at` | обязателен |
 
 ## user_sessions
 
@@ -31,16 +32,19 @@
 | --- | --- |
 | `id` | первичный ключ |
 | `user_id` | ссылка на `users` |
-| `device_id` | ссылка на `devices`, пусто у сессии сайта |
 | `client_type` | `web` или `app` |
 | `access_token_hash` | уникален |
 | `refresh_token_hash` | уникален |
 | `previous_refresh_token_hash` | последний уже сменённый refresh, для обнаружения повтора |
+| `refresh_rotated_at` | момент последней ротации, пусто до первой смены |
 | `access_expires_at` | обязателен |
 | `refresh_expires_at` | обязателен |
-| `csrf_secret_hash` | обязателен |
+| `csrf_secret_hash` | обязателен, меняется вместе с refresh |
 | `revoked_at` | пусто, пока сессия жива |
 | `created_at` | обязателен |
+| `last_used_at` | обязателен |
+
+Колонка `device_id` появится вместе с таблицей `devices`. В `0001` её нет.
 
 Открытые токены и открытый CSRF-секрет в строке не хранятся.
 
