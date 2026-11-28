@@ -229,6 +229,9 @@ $$;
 -- [period_start, period_end), with the far end equal to max(period_end).
 -- An extension leaves the current snapshot and chain start in place.
 -- A purchase after expiry becomes the covering purchase, so both must move.
+-- The same function also runs for an update of those subscription columns.
+-- Deferred NEW keeps the row from the statement that queued the call, so the
+-- values are read from subscriptions and every queued call sees the final row.
 -- +goose StatementBegin
 CREATE FUNCTION subscription_purchases_align_subscription()
 RETURNS trigger
@@ -259,7 +262,11 @@ DECLARE
     v_connections integer;
     v_chain_start timestamptz;
 BEGIN
-    v_sub_id := NEW.subscription_id;
+    IF TG_TABLE_NAME = 'subscriptions' THEN
+        v_sub_id := NEW.id;
+    ELSE
+        v_sub_id := NEW.subscription_id;
+    END IF;
     v_confirmed := transaction_timestamp();
 
     SELECT period_start, period_end, tariff_id, price_minor, currency,
@@ -400,8 +407,19 @@ CREATE CONSTRAINT TRIGGER subscription_purchases_align_ai
     FOR EACH ROW
     EXECUTE FUNCTION subscription_purchases_align_subscription();
 
+-- status and updated_at are not listed: expiry does not insert a purchase.
+CREATE CONSTRAINT TRIGGER subscriptions_align_au
+    AFTER UPDATE OF
+        period_start, period_end, tariff_id, price_minor, currency,
+        duration_unit, duration_count, max_devices, max_concurrent_connections
+    ON subscriptions
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    EXECUTE FUNCTION subscription_purchases_align_subscription();
+
 -- +goose Down
 DROP TABLE IF EXISTS subscription_purchases;
+DROP TRIGGER IF EXISTS subscriptions_align_au ON subscriptions;
 DROP FUNCTION IF EXISTS subscription_purchases_align_subscription();
 DROP FUNCTION IF EXISTS subscription_purchases_immutable();
 DROP FUNCTION IF EXISTS subscription_purchases_before_insert();

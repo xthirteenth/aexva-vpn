@@ -204,12 +204,27 @@ func assertBilling(t *testing.T, dsn string, want bool) {
 		"subscription_purchases_period_bi",
 		"subscription_purchases_immutable_bud",
 		"subscription_purchases_align_ai",
+		"subscriptions_align_au",
 		"tariffs_code_immutable_bu",
 	} {
 		assertCatalog(t, conn, `
 			SELECT EXISTS (
 				SELECT 1 FROM pg_trigger WHERE tgname = $1 AND NOT tgisinternal
 			)`, name)
+	}
+	var alignUpdate bool
+	if err := conn.QueryRow(t.Context(), `
+		SELECT pg_get_triggerdef(oid) LIKE '%AFTER UPDATE OF period_start, period_end, tariff_id, price_minor, currency, duration_unit, duration_count, max_devices, max_concurrent_connections%'
+		   AND position('status' IN pg_get_triggerdef(oid)) = 0
+		   AND position('updated_at' IN pg_get_triggerdef(oid)) = 0
+		   AND tgdeferrable
+		   AND tginitdeferred
+		  FROM pg_trigger
+		 WHERE tgname = 'subscriptions_align_au' AND NOT tgisinternal`).Scan(&alignUpdate); err != nil {
+		t.Fatal(err)
+	}
+	if !alignUpdate {
+		t.Fatal("subscriptions_align_au columns or timing")
 	}
 	for _, name := range []string{
 		"tariffs_code_uidx",
@@ -473,6 +488,124 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 		  JOIN subscription_purchases p2 ON p2.id = '`+buy2+`'
 		 WHERE s.id = '`+sub1+`'`)
 
+	expectCommit(t, conn, "23514", "last purchase period_end", `
+		UPDATE subscriptions
+		   SET period_end = period_end + interval '1 day',
+		       updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	expectCommit(t, conn, "23514", "continuous purchase chain", `
+		UPDATE subscriptions
+		   SET period_start = period_start + interval '1 day',
+		       updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	for _, stmt := range []string{
+		`UPDATE subscriptions SET tariff_id = '` + tariff2 + `', updated_at = transaction_timestamp() WHERE id = '` + sub1 + `'`,
+		`UPDATE subscriptions SET price_minor = 100, updated_at = transaction_timestamp() WHERE id = '` + sub1 + `'`,
+		`UPDATE subscriptions SET currency = 'USD', updated_at = transaction_timestamp() WHERE id = '` + sub1 + `'`,
+		`UPDATE subscriptions SET duration_unit = 'year', updated_at = transaction_timestamp() WHERE id = '` + sub1 + `'`,
+		`UPDATE subscriptions SET duration_count = 2, updated_at = transaction_timestamp() WHERE id = '` + sub1 + `'`,
+		`UPDATE subscriptions SET max_devices = 9, updated_at = transaction_timestamp() WHERE id = '` + sub1 + `'`,
+		`UPDATE subscriptions SET max_concurrent_connections = 9, updated_at = transaction_timestamp() WHERE id = '` + sub1 + `'`,
+	} {
+		expectCommit(t, conn, "23514", "snapshot must match", stmt)
+	}
+	expectCommit(t, conn, "23514", "last purchase period_end", `
+		UPDATE subscriptions
+		   SET period_start = period_start + interval '1 day',
+		       period_end = period_end + interval '1 day',
+		       price_minor = 100,
+		       max_devices = 9,
+		       updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	expectCommit(t, conn, "23514", "last purchase period_end", `
+		UPDATE subscriptions
+		   SET price_minor = 100, updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`,
+		`UPDATE subscriptions
+		    SET price_minor = 9900, updated_at = transaction_timestamp()
+		  WHERE id = '`+sub1+`'`,
+		`UPDATE subscriptions
+		    SET period_end = period_end + interval '1 day',
+		        updated_at = transaction_timestamp()
+		  WHERE id = '`+sub1+`'`,
+	)
+
+	var buy1ctid, buy2ctid string
+	if err := conn.QueryRow(ctx, `SELECT ctid::text FROM subscription_purchases WHERE id = $1`, buy1).Scan(&buy1ctid); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT ctid::text FROM subscription_purchases WHERE id = $1`, buy2).Scan(&buy2ctid); err != nil {
+		t.Fatal(err)
+	}
+	final := begin(t, conn)
+	mustExecTx(t, final, `
+		UPDATE subscriptions
+		   SET period_end = period_end + interval '1 day',
+		       updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	mustExecTx(t, final, `
+		UPDATE subscriptions
+		   SET price_minor = 100, updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	mustExecTx(t, final, `
+		UPDATE subscriptions
+		   SET period_start = period_start + interval '1 day',
+		       updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	mustExecTx(t, final, `
+		UPDATE subscriptions
+		   SET period_start = (SELECT period_start FROM subscription_purchases WHERE id = '`+buy1+`'),
+		       period_end = (SELECT max(period_end) FROM subscription_purchases WHERE subscription_id = '`+sub1+`'),
+		       tariff_id = '`+tariffID+`',
+		       price_minor = 9900,
+		       currency = 'RUB',
+		       duration_unit = 'month',
+		       duration_count = 1,
+		       max_devices = 3,
+		       max_concurrent_connections = 2,
+		       updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	commit(t, final)
+	mustBool(t, conn, `
+		SELECT s.period_start = p1.period_start
+		   AND s.period_end = p2.period_end
+		   AND s.price_minor = 9900
+		   AND s.max_devices = 3
+		   AND s.max_concurrent_connections = 2
+		   AND s.tariff_id = p1.tariff_id
+		   AND (SELECT count(*) FROM subscription_purchases WHERE subscription_id = s.id) = 2
+		  FROM subscriptions s
+		  JOIN subscription_purchases p1 ON p1.id = '`+buy1+`'
+		  JOIN subscription_purchases p2 ON p2.id = '`+buy2+`'
+		 WHERE s.id = '`+sub1+`'`)
+	var buy1ctidAfter, buy2ctidAfter string
+	if err := conn.QueryRow(ctx, `SELECT ctid::text FROM subscription_purchases WHERE id = $1`, buy1).Scan(&buy1ctidAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT ctid::text FROM subscription_purchases WHERE id = $1`, buy2).Scan(&buy2ctidAfter); err != nil {
+		t.Fatal(err)
+	}
+	if buy1ctid != buy1ctidAfter || buy2ctid != buy2ctidAfter {
+		t.Fatalf("purchase rows changed: %s %s -> %s %s", buy1ctid, buy2ctid, buy1ctidAfter, buy2ctidAfter)
+	}
+
+	coveredStatus := begin(t, conn)
+	mustBoolTx(t, coveredStatus, `
+		SELECT count(*) = 1
+		  FROM subscription_purchases
+		 WHERE subscription_id = '`+sub1+`'
+		   AND period_start <= transaction_timestamp()
+		   AND period_end > transaction_timestamp()`)
+	mustExecTx(t, coveredStatus, `
+		UPDATE subscriptions
+		   SET status = 'expired', updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	mustExecTx(t, coveredStatus, `
+		UPDATE subscriptions
+		   SET status = 'active', updated_at = transaction_timestamp()
+		 WHERE id = '`+sub1+`'`)
+	commit(t, coveredStatus)
+
 	expectTx(t, conn, "23514", "cannot start after period_end",
 		orderSQL(order9, user1, "order-gap"),
 		purchaseFromSubscription(buy9, sub1, order9, "s.period_end + interval '1 microsecond'", "s.period_end + interval '30 days'"),
@@ -534,6 +667,40 @@ func assertPurchaseRules(t *testing.T, dsn string) {
 	mustExecTx(t, short, purchaseSQL(shortBuy, sub2, shortOrd, "transaction_timestamp()", "transaction_timestamp() + interval '1 second'"))
 	commit(t, short)
 	time.Sleep(1500 * time.Millisecond)
+
+	atEnd := begin(t, conn)
+	mustBoolTx(t, atEnd, `
+		SELECT transaction_timestamp() >= s.period_end
+		   AND s.period_end = p.period_end
+		   AND NOT EXISTS (
+		        SELECT 1
+		          FROM subscription_purchases c
+		         WHERE c.subscription_id = s.id
+		           AND c.period_start <= transaction_timestamp()
+		           AND c.period_end > transaction_timestamp()
+		   )
+		  FROM subscriptions s
+		  JOIN subscription_purchases p ON p.id = '`+shortBuy+`'
+		 WHERE s.id = '`+sub2+`'`)
+	mustExecTx(t, atEnd, `
+		UPDATE subscriptions
+		   SET status = 'expired', updated_at = transaction_timestamp()
+		 WHERE id = '`+sub2+`'`)
+	mustBoolTx(t, atEnd, `
+		SELECT status = 'expired'
+		   AND price_minor = 9900
+		   AND period_end = (SELECT period_end FROM subscription_purchases WHERE id = '`+shortBuy+`')
+		  FROM subscriptions WHERE id = '`+sub2+`'`)
+	mustExecTx(t, atEnd, `
+		UPDATE subscriptions
+		   SET status = 'active', updated_at = transaction_timestamp()
+		 WHERE id = '`+sub2+`'`)
+	commit(t, atEnd)
+	mustBool(t, conn, `
+		SELECT status = 'active'
+		   AND price_minor = 9900
+		   AND (SELECT count(*) FROM subscription_purchases WHERE subscription_id = '`+sub2+`') = 1
+		  FROM subscriptions WHERE id = '`+sub2+`'`)
 
 	expectTx(t, conn, "23514", "must not start before",
 		orderSQL(order9, user2, "order-early"),
