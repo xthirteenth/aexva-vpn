@@ -48,6 +48,8 @@ type Service struct {
 	opt              Options
 	afterSessionLock func()
 	afterUserLock    func()
+	beforeLoginLock  func()
+	afterLoginLock   func()
 	writeAudit       func(context.Context, audit.DB, audit.Event) error
 }
 
@@ -177,7 +179,17 @@ func (s *Service) signIn(ctx context.Context, rawEmail, password, clientType, ip
 		s.log.Info("auth", "action", "login_failed", "user_id", user.ID)
 		return Issued{}, errInvalid
 	}
-	if user.Status == "blocked" {
+	if s.beforeLoginLock != nil {
+		s.beforeLoginLock()
+	}
+	status, err := s.store.LockUser(ctx, tx, user.ID)
+	if err != nil {
+		return Issued{}, err
+	}
+	if s.afterLoginLock != nil {
+		s.afterLoginLock()
+	}
+	if status == "blocked" {
 		s.limiter.Fail(now, ip, email)
 		if err := s.audit(ctx, tx, audit.Event{
 			ActorType: "user", ActorID: &user.ID, Action: "user_blocked", EntityType: "user", EntityID: &user.ID,
@@ -189,6 +201,9 @@ func (s *Service) signIn(ctx context.Context, rawEmail, password, clientType, ip
 			return Issued{}, err
 		}
 		s.log.Info("auth", "action", "user_blocked", "user_id", user.ID)
+		return Issued{}, errInvalid
+	}
+	if status != "active" {
 		return Issued{}, errInvalid
 	}
 	issued, err := s.issue(ctx, tx, user.ID, user.Email, clientType, ip, now, "login_succeeded")
