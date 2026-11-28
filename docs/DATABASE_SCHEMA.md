@@ -1,0 +1,200 @@
+# Проект схемы PostgreSQL
+
+Статус: проект v1.2. Файлов миграций ещё нет. Первая миграция goose должна реализовать этот документ, а не соседний черновик в коде.
+
+Общие правила:
+
+- идентификаторы — UUID;
+- время — `timestamptz` в UTC;
+- деньги — `bigint` в минимальных единицах и `char(3)` валюты;
+- журнал аудита только дописывается;
+- секреты протоколов и открытые токены в таблицы не попадают.
+
+## users
+
+Учётная запись клиента.
+
+| Колонка | Ограничение |
+| --- | --- |
+| `id` | первичный ключ |
+| `email` | уникален, обязателен |
+| `password_hash` | Argon2id, обязателен |
+| `telegram_user_id` | уникален, если заполнен |
+| `status` | `active` или `blocked` |
+| `created_at` | обязателен |
+
+## user_sessions
+
+Одна модель для сайта и приложения.
+
+| Колонка | Ограничение |
+| --- | --- |
+| `id` | первичный ключ |
+| `user_id` | ссылка на `users` |
+| `device_id` | ссылка на `devices`, пусто у сессии сайта |
+| `client_type` | `web` или `app` |
+| `access_token_hash` | уникален |
+| `refresh_token_hash` | уникален |
+| `previous_refresh_token_hash` | последний уже сменённый refresh, для обнаружения повтора |
+| `access_expires_at` | обязателен |
+| `refresh_expires_at` | обязателен |
+| `csrf_secret_hash` | обязателен |
+| `revoked_at` | пусто, пока сессия жива |
+| `created_at` | обязателен |
+
+Открытые токены и открытый CSRF-секрет в строке не хранятся.
+
+## admin_users и admin_sessions
+
+Администраторы не лежат в `users`.
+
+`admin_users`: почта уникальна, `password_hash`, `totp_secret` как шифротекст, `kek_version`, роль `owner`, `support` или `readonly`, статус, `created_at`.
+
+`admin_sessions` повторяет пару access/refresh и CSRF из `user_sessions`, без `device_id`.
+
+## tariffs
+
+Шаблон витрины. Уже купленные условия из этой таблицы не читаются.
+
+| Колонка | Ограничение |
+| --- | --- |
+| `code` | уникален |
+| `name` | обязателен |
+| `price_minor` | больше или равен нулю |
+| `currency` | обязателен |
+| `duration_unit` | `day`, `month` или `year` |
+| `duration_count` | целое больше нуля |
+| `max_devices` | целое больше нуля |
+| `max_concurrent_connections` | целое больше нуля |
+| `is_public` | обязателен |
+
+Отдельной колонки `duration_days` нет.
+
+## subscriptions
+
+Одна строка на пользователя. `user_id` уникален.
+
+Снимок действующего периода: `price_minor`, `currency`, `duration_unit`, `duration_count`, `max_devices`, `max_concurrent_connections`, `period_start`, `period_end`. `tariff_id` — ссылка для витрины и может указывать на уже изменённый шаблон. `status`: `pending`, `active`, `expired`, `revoked`.
+
+Доступ проверяет статус, период и колонки снимка этой строки.
+
+## subscription_purchases
+
+Неизменяемая история. Колонки обновления нет.
+
+Каждая строка хранит `subscription_id`, `payment_order_id` уникально, `tariff_id`, `tariff_code`, цену, валюту, единицу и число срока, оба лимита, `period_start`, `period_end`, `created_at`.
+
+## activation_keys
+
+`key_hash` уникален, `subscription_id`, статус, `created_at`, `redeemed_at`. Открытый ключ не хранится.
+
+## devices
+
+Владелец — пользователь.
+
+| Колонка | Ограничение |
+| --- | --- |
+| `user_id` | обязательная ссылка |
+| `app_instance_id` | обязателен |
+| `platform` | обязателен |
+| `name` | может быть пустым |
+| `status` | `active` или `unbound` |
+| `created_at`, `unbound_at` | время отвязки пусто, пока устройство активно |
+
+Уникальны `user_id` и `app_instance_id` среди строк со статусом `active`. Колонки `subscription_id` нет.
+
+## protocols, countries, nodes
+
+`protocols`: уникальный `code`, имя адаптера из реестра кода, отображаемое имя, `enabled`, минимальная версия клиента.
+
+`countries`: код и имя.
+
+`nodes`: страна, имя, endpoint, статус, `capacity_mbps`, `last_heartbeat_at`. Колонки секрета агента и приватного ключа нет.
+
+`node_protocols`: пара узел и протокол, `enabled`, порт, `public_params jsonb`. В JSON нет секретов.
+
+## node_credentials
+
+| Колонка | Ограничение |
+| --- | --- |
+| `node_id` | ссылка |
+| `secret_hash` | обязателен |
+| `status` | `active`, `retiring` или `revoked` |
+| `created_at`, `revoked_at` | отзыв заполняет время |
+
+Частичные уникальные индексы: не больше одного `active` и не больше одного `retiring` на узел.
+
+## peers
+
+`device_id`, `node_id`, `protocol_id`, публичный идентификатор клиента в терминах адаптера, внутренний адрес если он нужен протоколу, статус.
+
+Уникальны идентификатор клиента в пределах узла и протокола. Уникален внутренний адрес в пределах узла, если он задан.
+
+## connection_leases
+
+| Колонка | Смысл |
+| --- | --- |
+| `subscription_id` | какая строка подписки разрешила выдачу |
+| `device_id` | чьё устройство |
+| `node_id`, `protocol_id`, `peer_id` | куда и чем подключается |
+| `status` | `pending`, `active`, `releasing`, `expired` |
+| `expires_at` | срок, который двигает только клиент |
+| `setup_deadline` | конец брони без установленного peer |
+| `overlap_until` | конец права на лишний peer при смене узла |
+| `install_acked_at` | агент подтвердил установку |
+| `peer_removed_at` | агент подтвердил удаление |
+| `agent_status` | `unknown`, `present` или `absent` |
+| `last_agent_report_at` | время отчёта |
+| `last_handshake_age_seconds` | дополнительный сигнал, в расчёте слота не участвует |
+
+Частичный уникальный индекс: у устройства не больше одного lease в `pending` или `active`.
+
+Занятый слот считает одна функция `occupied_connection_slots(subscription_id)`. Будущая миграция создаёт её в базе, сервис и триггер вызывают её, а не копируют условие.
+
+Функция считает:
+
+- устройство занятым, если у него есть `pending` без `install_acked_at` и с ещё не наступившим `setup_deadline`, либо peer с пустым `peer_removed_at`;
+- peer занятым по тому же правилу, построчно;
+- лишний peer допустимым только у устройства, чей lease в `releasing`, чей `overlap_until` ещё не наступил и у которого уже есть новая бронь или новый неснятый peer.
+
+`pending` после `setup_deadline` без установки в функцию не входит.
+
+Триггер `AFTER INSERT` на `devices` блокирует строку подписки этого пользователя и сравнивает число активных устройств с `max_devices`, если подписка активна. Триггер на `connection_leases` блокирует ту же подписку и вызывает `occupied_connection_slots`. Превышение откатывает транзакцию.
+
+## node_commands
+
+`id` и есть стабильный `command_id`. Дальше: `node_id`, необязательные `lease_id` и `peer_id`, вид `ensure_peer` или `ensure_peer_absent`, `payload_public jsonb`, `payload_secret bytea`, `nonce`, `kek_version`, статус `pending`, `acked` или `cancelled`, число попыток, `created_at`, `acked_at`.
+
+Повторная вставка того же `id` невозможна. Повторное подтверждение уже `acked` команды состояние peer не меняет.
+
+## payment_orders, payment_events, refunds
+
+`payment_orders` создаётся до перехода к ЮKassa. В строке пользователь, подписка, провайдер, сумма, валюта, снимок срока и лимитов, статус `created`, `pending`, `succeeded`, `canceled` или `mismatch`, ключ идемпотентности, `provider_payment_id`.
+
+Уникальны ключ идемпотентности и пара провайдера с внешним идентификатором, если внешний идентификатор уже есть.
+
+`payment_events` хранит сырой результат webhook и ответа API провайдера для разбора. Зачисление из этой таблицы само не происходит.
+
+`refunds`: заказ, внешний идентификатор возврата уникально, сумма, валюта, статус. Эффект возврата на `period_end` в схему не зашит.
+
+## audit_log
+
+`actor_type`, `actor_id`, действие, тип и идентификатор сущности, снимки до и после, IP, идентификатор запроса, `created_at`. Индекса на изменение строк нет: приложение такие запросы не выполняет.
+
+## Индексы помимо уникальностей
+
+- активные устройства по `user_id`;
+- lease по `subscription_id` и статусу;
+- неподтверждённые команды по `node_id`;
+- подписки по `status` и `period_end`;
+- заказы по пользователю и статусу;
+- пользователь по почте и по Telegram.
+
+## Что схема запрещает
+
+- привязать устройство к подписке вместо пользователя;
+- хранить один `duration_days` вместо единицы и числа;
+- хранить секрет узла в `nodes`;
+- хранить приватный ключ протокола в `public_params`, `payload_public` или отдельной колонке базы;
+- считать handshake колонкой, от которой зависит допуск;
+- обновлять `subscription_purchases` при правке `tariffs`.

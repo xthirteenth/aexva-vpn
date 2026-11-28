@@ -1,0 +1,45 @@
+openapi: 3.0.3
+info:
+  title: AEXVA API
+  version: 0.1.0
+  description: >
+    Фундамент control plane. Доменных методов ещё нет.
+    Секреты и параметры VPN в этот контракт не входят.
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: Процесс API отвечает
+      responses:
+        "200":
+          description: Процесс жив и базу не проверяет
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+  /readyz:
+    get:
+      operationId: getReady
+      summary: PostgreSQL доступен
+      responses:
+        "200":
+          description: Пул соединений отвечает на ping
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "503":
+          description: PostgreSQL недоступен
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+components:
+  schemas:
+    Status:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          examples: [ok, ready, unavailable]

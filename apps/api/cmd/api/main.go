@@ -1,0 +1,80 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/aexva/vpn/apps/api/internal/platform/config"
+	"github.com/aexva/vpn/apps/api/internal/platform/httpserver"
+	applog "github.com/aexva/vpn/apps/api/internal/platform/log"
+	"github.com/aexva/vpn/apps/api/internal/platform/migrate"
+	"github.com/aexva/vpn/apps/api/internal/platform/postgres"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintf(os.Stderr, "api: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	logger, err := applog.New(cfg.LogLevel)
+	if err != nil {
+		return err
+	}
+
+	if len(os.Args) > 1 {
+		if os.Args[1] != "migrate" {
+			return fmt.Errorf("unknown command %q", os.Args[1])
+		}
+		return migrate.Run(context.Background(), cfg.DatabaseURL, "migrations", os.Args[2:])
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := postgres.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	srv := httpserver.New(cfg.HTTPAddr, pool, logger)
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("http server listening", "addr", cfg.HTTPAddr)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case <-ctx.Done():
+		logger.Info("shutdown requested")
+	case err := <-errCh:
+		if err != nil {
+			return err
+		}
+		return nil
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return err
+	}
+	err = <-errCh
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	logger.Info("shutdown complete")
+	return nil
+}

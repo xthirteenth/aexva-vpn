@@ -1,0 +1,43 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.jks
+*.keystore
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+
+# Go
+bin/
+vendor/
+coverage.out
+*.test
+
+# Node and Next.js
+node_modules/
+.next/
+out/
+dist/
+*.tsbuildinfo
+
+# Flutter and native builds
+.dart_tool/
+build/
+android/.gradle/
+ios/Pods/
+ios/.symlinks/
+
+# Runtime data and logs
+data/
+*.log
+tmp/
+
+# Сторонний интерфейс панели. К продукту не относится и в репозиторий не входит.
+lucx-ui-main/
