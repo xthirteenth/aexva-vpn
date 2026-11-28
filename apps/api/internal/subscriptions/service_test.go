@@ -133,8 +133,12 @@ func TestFirstPurchaseUsesTransactionTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.Status != "active" || view.TariffCode != "month-first" || !view.PeriodStart.Equal(purchase.PeriodStart) {
-		t.Fatalf("current %+v", view)
+	if view.Status != "active" ||
+		view.TariffCode != purchase.TariffCode || view.PriceMinor != purchase.PriceMinor || view.Currency != purchase.Currency ||
+		view.DurationUnit != purchase.DurationUnit || view.DurationCount != purchase.DurationCount ||
+		view.MaxDevices != purchase.MaxDevices || view.MaxConcurrentConnections != purchase.MaxConcurrentConnections ||
+		!view.PeriodStart.Equal(purchase.PeriodStart) || !view.PeriodEnd.Equal(purchase.PeriodEnd) {
+		t.Fatalf("current %+v purchase %+v", view, purchase)
 	}
 }
 

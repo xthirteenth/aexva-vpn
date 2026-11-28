@@ -47,22 +47,22 @@ func (s *Store) LoadCurrent(ctx context.Context, tx pgx.Tx, userID string) (Curr
 		       p.max_devices, p.max_concurrent_connections
 		  FROM subscriptions s
 		  LEFT JOIN LATERAL (
-		        SELECT tariff_code, price_minor, currency, duration_unit, duration_count,
-		               max_devices, max_concurrent_connections
-		          FROM subscription_purchases
-		         WHERE subscription_id = s.id
+		        SELECT sp.tariff_code, sp.price_minor, sp.currency, sp.duration_unit, sp.duration_count,
+		               sp.max_devices, sp.max_concurrent_connections
+		          FROM subscription_purchases sp
+		         WHERE sp.subscription_id = s.id
 		           AND (
 		                (s.status = 'active'
-		                 AND period_start <= statement_timestamp()
-		                 AND period_end > statement_timestamp())
+		                 AND sp.period_start <= statement_timestamp()
+		                 AND sp.period_end > statement_timestamp())
 		             OR (s.status <> 'active'
-		                 AND period_end = (
-		                        SELECT max(period_end)
-		                          FROM subscription_purchases
-		                         WHERE subscription_id = s.id
+		                 AND sp.period_end = (
+		                        SELECT max(p2.period_end)
+		                          FROM subscription_purchases p2
+		                         WHERE p2.subscription_id = s.id
 		                    ))
 		           )
-		         ORDER BY period_end DESC, id
+		         ORDER BY sp.period_end DESC, sp.id
 		         LIMIT 1
 		  ) p ON true
 		 WHERE s.user_id = $1
@@ -267,7 +267,7 @@ func (s *Store) InsertPurchaseAt(ctx context.Context, tx pgx.Tx, id, subscriptio
 }
 
 func (s *Store) AlignFirstBounds(ctx context.Context, tx pgx.Tx, subscriptionID string, in ApplyInput) error {
-	_, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE subscriptions
 		   SET tariff_id = $2,
 		       price_minor = $3,
@@ -286,7 +286,13 @@ func (s *Store) AlignFirstBounds(ctx context.Context, tx pgx.Tx, subscriptionID 
 		       updated_at = transaction_timestamp()
 		 WHERE id = $1
 	`, subscriptionID, in.TariffID, in.PriceMinor, in.Currency, in.DurationUnit, in.DurationCount, in.MaxDevices, in.MaxConcurrentConnections)
-	return mapWrite(err, "align first subscription")
+	if err != nil {
+		return mapWrite(err, "align first subscription")
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("align first subscription: updated %d rows", tag.RowsAffected())
+	}
+	return nil
 }
 
 func (s *Store) ExtendFromCoveringPurchase(ctx context.Context, tx pgx.Tx, subscriptionID string, periodEnd time.Time) error {
@@ -317,7 +323,7 @@ func (s *Store) ExtendFromCoveringPurchase(ctx context.Context, tx pgx.Tx, subsc
 }
 
 func (s *Store) RestartPeriod(ctx context.Context, tx pgx.Tx, subscriptionID string, in ApplyInput, moveStart bool, start, end time.Time) error {
-	_, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE subscriptions
 		   SET tariff_id = $2,
 		       price_minor = $3,
@@ -332,7 +338,13 @@ func (s *Store) RestartPeriod(ctx context.Context, tx pgx.Tx, subscriptionID str
 		       updated_at = transaction_timestamp()
 		 WHERE id = $1
 	`, subscriptionID, in.TariffID, in.PriceMinor, in.Currency, in.DurationUnit, in.DurationCount, in.MaxDevices, in.MaxConcurrentConnections, moveStart, start, end)
-	return mapWrite(err, "restart subscription")
+	if err != nil {
+		return mapWrite(err, "restart subscription")
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("restart subscription: updated %d rows", tag.RowsAffected())
+	}
+	return nil
 }
 
 type scanner interface {
