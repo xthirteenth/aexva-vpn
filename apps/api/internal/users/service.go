@@ -47,6 +47,8 @@ type Service struct {
 	now              func() time.Time
 	opt              Options
 	afterSessionLock func()
+	afterUserLock    func()
+	writeAudit       func(context.Context, audit.DB, audit.Event) error
 }
 
 func NewService(store *Store, logger *slog.Logger, opt Options) *Service {
@@ -72,11 +74,12 @@ func NewService(store *Store, logger *slog.Logger, opt Options) *Service {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
-		store:   store,
-		log:     logger,
-		limiter: NewLimiter(opt.PairLimit, opt.IPLimit, opt.LimitWindow),
-		now:     time.Now,
-		opt:     opt,
+		store:      store,
+		log:        logger,
+		limiter:    NewLimiter(opt.PairLimit, opt.IPLimit, opt.LimitWindow),
+		now:        time.Now,
+		opt:        opt,
+		writeAudit: audit.Write,
 	}
 }
 
@@ -380,6 +383,10 @@ func (s *Service) Me(ctx context.Context, accessToken string) (Issued, error) {
 	if err != nil {
 		return Issued{}, err
 	}
+	now := s.now().UTC().Truncate(time.Microsecond)
+	if err := s.store.ClearExpiredReplay(ctx, session.ID, now, s.opt.ReuseGrace); err != nil {
+		return Issued{}, err
+	}
 	tx, err := s.store.Begin(ctx)
 	if err != nil {
 		return Issued{}, err
@@ -499,8 +506,71 @@ func (s *Service) userByID(ctx context.Context, tx pgx.Tx, userID string) (User,
 	return user, nil
 }
 
+// Block marks the user blocked and revokes every live session in one transaction.
+// The user row is locked before session rows. A failed audit rolls the transaction back.
+func (s *Service) Block(ctx context.Context, userID string) error {
+	now := s.now().UTC()
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := s.store.LockUser(ctx, tx, userID); err != nil {
+		return err
+	}
+	if s.afterUserLock != nil {
+		s.afterUserLock()
+	}
+	if err := s.store.SetUserStatus(ctx, tx, userID, "blocked", now); err != nil {
+		return err
+	}
+	if err := s.store.RevokeAll(ctx, tx, userID, now); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, audit.Event{
+		ActorType: "system", Action: "user_blocked", EntityType: "user", EntityID: &userID, At: now,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.log.Info("auth", "action", "user_blocked", "user_id", userID)
+	return nil
+}
+
+// Activate returns the user to active. It does not restore revoked sessions or replay envelopes.
+func (s *Service) Activate(ctx context.Context, userID string) error {
+	now := s.now().UTC()
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := s.store.LockUser(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := s.store.SetUserStatus(ctx, tx, userID, "active", now); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, tx, audit.Event{
+		ActorType: "system", Action: "user_activated", EntityType: "user", EntityID: &userID, At: now,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.log.Info("auth", "action", "user_activated", "user_id", userID)
+	return nil
+}
+
 func (s *Service) audit(ctx context.Context, tx pgx.Tx, event audit.Event) error {
-	return audit.Write(ctx, tx, event)
+	write := s.writeAudit
+	if write == nil {
+		write = audit.Write
+	}
+	return write(ctx, tx, event)
 }
 
 func validatePassword(password string) error {

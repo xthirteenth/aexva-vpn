@@ -80,10 +80,43 @@ func (s *Store) UserByEmail(ctx context.Context, tx pgx.Tx, email string) (*User
 	return &user, nil
 }
 
-func (s *Store) SetStatus(ctx context.Context, userID, status string, at time.Time) error {
-	_, err := s.pool.Exec(ctx, `
+// LockUser locks the user row. Status changes take this lock before any session row.
+func (s *Store) LockUser(ctx context.Context, tx pgx.Tx, userID string) (string, error) {
+	var status string
+	err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("user not found")
+	}
+	return status, err
+}
+
+func (s *Store) SetUserStatus(ctx context.Context, tx pgx.Tx, userID, status string, at time.Time) error {
+	tag, err := tx.Exec(ctx, `
 		UPDATE users SET status = $2, updated_at = $3 WHERE id = $1`,
 		userID, status, at)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("user not found")
+	}
+	return nil
+}
+
+// ClearExpiredReplay nulls only the replay envelope after the grace window.
+// It does not touch expiry, last_used_at, refresh_rotated_at, or users.updated_at.
+func (s *Store) ClearExpiredReplay(ctx context.Context, sessionID string, now time.Time, grace time.Duration) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE user_sessions SET
+			replay_nonce = NULL,
+			replay_secret = NULL,
+			replay_kek_version = NULL,
+			previous_csrf_secret_hash = NULL
+		WHERE id = $1
+			AND replay_nonce IS NOT NULL
+			AND refresh_rotated_at IS NOT NULL
+			AND refresh_rotated_at < $2`,
+		sessionID, now.Add(-grace))
 	return err
 }
 
@@ -173,7 +206,27 @@ func (s *Store) Revoke(ctx context.Context, tx pgx.Tx, sessionID string, at time
 }
 
 func (s *Store) RevokeAll(ctx context.Context, tx pgx.Tx, userID string, at time.Time) error {
-	_, err := tx.Exec(ctx, `
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM user_sessions
+		WHERE user_id = $1 AND revoked_at IS NULL
+		ORDER BY id
+		FOR UPDATE`, userID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	_, err = tx.Exec(ctx, `
 		UPDATE user_sessions SET
 			revoked_at = $2,
 			replay_nonce = NULL,

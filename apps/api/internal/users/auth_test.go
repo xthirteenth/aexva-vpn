@@ -116,7 +116,7 @@ func TestWrongPasswordBlockedAndUnknownLookTheSame(t *testing.T) {
 		t.Fatalf("code %s message %s", code, message)
 	}
 
-	if err := NewStore(testPool).SetStatus(t.Context(), created.UserID, "blocked", time.Now().UTC()); err != nil {
+	if err := h.svc.Block(t.Context(), created.UserID); err != nil {
 		t.Fatal(err)
 	}
 	before := sessionCount(t, created.UserID)
