@@ -138,11 +138,13 @@
 
 `protocols`: уникальный `code`, имя адаптера из реестра кода, отображаемое имя, `enabled`, минимальная версия клиента. Имя адаптера — это `AdapterID`. Несколько адаптеров могут реализовывать один протокольный код; в каталоге хранится конкретное имя адаптера.
 
-`countries`: код и имя.
+`countries`: код ISO 3166-1 alpha-2, имя, `accepts_nodes`. Закрытие страны оставляет уже созданные узлы и запрещает новый узел в этой стране.
 
-`nodes`: страна, имя, endpoint, статус, `capacity_mbps`, `last_heartbeat_at`. Колонки секрета агента и приватного ключа нет.
+`nodes`: `id`, уникальный внутренний `code`, имя, страна, регион, город, `admin_status` (`enabled` или `disabled`) и `availability` (`unknown`, `reachable` или `unreachable`). Новая строка получает `availability = unknown`. Строка каталога сама по себе не делает узел доступным. Секрета агента, heartbeat и приватного ключа нет.
 
-`node_protocols`: пара узел и протокол, `enabled`, порт, `public_params jsonb`. В JSON нет секретов.
+`node_addresses`: один или несколько адресов узла, hostname или IP. Адреса уникальны в пределах узла и не описывают протокол.
+
+`node_protocols`: узел, `adapter_id` из реестра, продуктовый `protocol`, `admin_status`, `availability`, имя движка и необязательный числовой диапазон версии. Несколько `adapter_id` могут указывать один `protocol`. У новой строки `availability = unknown`. Отдельного JSON с параметрами протокола нет.
 
 ## node_credentials
 

@@ -45,6 +45,7 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	assertReplayColumns(t, dsn, true)
 	assertBilling(t, dsn, true)
 	assertDevices(t, dsn, true)
+	assertNodes(t, dsn, true)
 	assertPurchaseRules(t, dsn)
 
 	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
@@ -53,7 +54,17 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	assertTables(t, dsn, true)
 	assertReplayColumns(t, dsn, true)
 	assertBilling(t, dsn, true)
+	assertDevices(t, dsn, true)
+	assertNodes(t, dsn, false)
+
+	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
+		t.Fatal(err)
+	}
+	assertTables(t, dsn, true)
+	assertReplayColumns(t, dsn, true)
+	assertBilling(t, dsn, true)
 	assertDevices(t, dsn, false)
+	assertNodes(t, dsn, false)
 
 	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
 		t.Fatal(err)
@@ -83,6 +94,7 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	assertReplayColumns(t, dsn, true)
 	assertBilling(t, dsn, true)
 	assertDevices(t, dsn, true)
+	assertNodes(t, dsn, true)
 }
 
 func assertTables(t *testing.T, dsn string, want bool) {
@@ -168,6 +180,40 @@ func assertDevices(t *testing.T, dsn string, want bool) {
 	}
 	if table != want || column != want {
 		t.Fatalf("devices table=%v column=%v want %v", table, column, want)
+	}
+}
+
+func assertNodes(t *testing.T, dsn string, want bool) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	requireMigrateDatabase(t, conn)
+	for _, name := range []string{"countries", "nodes", "node_addresses", "node_protocols"} {
+		var exists bool
+		if err := conn.QueryRow(t.Context(), `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.tables
+				WHERE table_schema = 'public' AND table_name = $1
+			)`, name).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if exists != want {
+			t.Fatalf("table %s exists=%v want %v", name, exists, want)
+		}
+	}
+	for _, name := range []string{"nodes_country_open", "nodes_address_required", "node_addresses_lock_node", "node_version_lte"} {
+		var function bool
+		if err := conn.QueryRow(t.Context(), `
+			SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = $1)
+		`, name).Scan(&function); err != nil {
+			t.Fatal(err)
+		}
+		if function != want {
+			t.Fatalf("function %s exists=%v want %v", name, function, want)
+		}
 	}
 }
 
