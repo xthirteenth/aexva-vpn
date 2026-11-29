@@ -44,6 +44,7 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	assertTables(t, dsn, true)
 	assertReplayColumns(t, dsn, true)
 	assertBilling(t, dsn, true)
+	assertDevices(t, dsn, true)
 	assertPurchaseRules(t, dsn)
 
 	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
@@ -51,7 +52,16 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	}
 	assertTables(t, dsn, true)
 	assertReplayColumns(t, dsn, true)
+	assertBilling(t, dsn, true)
+	assertDevices(t, dsn, false)
+
+	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
+		t.Fatal(err)
+	}
+	assertTables(t, dsn, true)
+	assertReplayColumns(t, dsn, true)
 	assertBilling(t, dsn, false)
+	assertDevices(t, dsn, false)
 
 	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
 		t.Fatal(err)
@@ -72,6 +82,7 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	assertTables(t, dsn, true)
 	assertReplayColumns(t, dsn, true)
 	assertBilling(t, dsn, true)
+	assertDevices(t, dsn, true)
 }
 
 func assertTables(t *testing.T, dsn string, want bool) {
@@ -117,6 +128,46 @@ func assertReplayColumns(t *testing.T, dsn string, want bool) {
 		if exists != want {
 			t.Fatalf("column %s exists=%v want %v", name, exists, want)
 		}
+	}
+}
+
+func assertDevices(t *testing.T, dsn string, want bool) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	requireMigrateDatabase(t, conn)
+	var table bool
+	if err := conn.QueryRow(t.Context(), `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.tables
+			WHERE table_schema = 'public' AND table_name = 'devices'
+		)`).Scan(&table); err != nil {
+		t.Fatal(err)
+	}
+	var column bool
+	if err := conn.QueryRow(t.Context(), `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'user_sessions' AND column_name = 'device_id'
+		)`).Scan(&column); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"devices_active_limit", "user_sessions_device_active"} {
+		var function bool
+		if err := conn.QueryRow(t.Context(), `
+			SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = $1)
+		`, name).Scan(&function); err != nil {
+			t.Fatal(err)
+		}
+		if function != want {
+			t.Fatalf("function %s exists=%v want %v", name, function, want)
+		}
+	}
+	if table != want || column != want {
+		t.Fatalf("devices table=%v column=%v want %v", table, column, want)
 	}
 }
 
