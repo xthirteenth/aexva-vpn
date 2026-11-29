@@ -1,0 +1,353 @@
+openapi: 3.0.3
+info:
+  title: AEXVA Node Agent API
+  version: 0.1.0
+  description: >
+    Протокол исходящего соединения Node Agent с Backend.
+    Этот файл — источник истины для HTTP. Пакет apps/api/internal/agentcontract
+    остаётся серверной проверкой правил и агентом не импортируется.
+    Управляющий порт на VPN-сервере не описывается.
+servers:
+  - url: https://api.example.com
+paths:
+  /agent/v1/enroll:
+    post:
+      operationId: enroll
+      summary: Обменять одноразовый токен на постоянный секрет
+      security:
+        - enrollmentToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollmentRequest"
+      responses:
+        "200":
+          description: Секрет показан один раз. Повтор использованного токена секрет не возвращает.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /agent/v1/heartbeat:
+    post:
+      operationId: heartbeat
+      summary: Локальный отчёт агента
+      security:
+        - agentCredential: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HeartbeatRequest"
+      responses:
+        "200":
+          description: Backend принял отчёт и не отдал агенту право менять admin_status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HeartbeatResponse"
+        "401":
+          $ref: "#/components/responses/Error"
+  /agent/v1/commands:
+    get:
+      operationId: listCommands
+      summary: Открытые команды узла
+      description: >
+        Ответ не кэшируется. Повторный опрос возвращает те же command_id
+        и не подтверждает получение.
+      security:
+        - agentCredential: []
+      responses:
+        "200":
+          description: Команды в состояниях pending, delivered или running
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandList"
+        "401":
+          $ref: "#/components/responses/Error"
+  /agent/v1/commands/{command_id}/receipt:
+    post:
+      operationId: receiptCommand
+      summary: Подтвердить получение команды
+      security:
+        - agentCredential: []
+      parameters:
+        - $ref: "#/components/parameters/CommandID"
+      responses:
+        "200":
+          description: Текущее состояние. Повтор receipt его не сдвигает второй раз.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandState"
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /agent/v1/commands/{command_id}/progress:
+    post:
+      operationId: progressCommand
+      summary: Сообщить, что выполнение начато
+      security:
+        - agentCredential: []
+      parameters:
+        - $ref: "#/components/parameters/CommandID"
+      responses:
+        "200":
+          description: Текущее состояние
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandState"
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /agent/v1/commands/{command_id}/result:
+    post:
+      operationId: resultCommand
+      summary: Сообщить конечный результат
+      security:
+        - agentCredential: []
+      parameters:
+        - $ref: "#/components/parameters/CommandID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommandResult"
+      responses:
+        "200":
+          description: Текущее состояние. Повтор с тем же результатом идемпотентен.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandState"
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /agent/v1/credentials/{credential_id}/confirm:
+    post:
+      operationId: confirmCredential
+      summary: Подтвердить, что новый секрет получен и используется
+      description: Authorization содержит новый секрет. Старый секрет этим вызовом не отзывается, если предъявлен он.
+      security:
+        - agentCredential: []
+      parameters:
+        - in: path
+          name: credential_id
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CredentialConfirmation"
+      responses:
+        "204":
+          description: Подтверждение принято или повторено без изменений
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    enrollmentToken:
+      type: http
+      scheme: bearer
+      description: Одноразовый enrollment-токен одного узла
+    agentCredential:
+      type: http
+      scheme: bearer
+      description: Постоянный секрет этого узла. В Backend хранится только SHA-256.
+  parameters:
+    CommandID:
+      in: path
+      name: command_id
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    Error:
+      description: Ошибка контракта
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - validation_error
+                - unauthenticated
+                - enrollment_invalid
+                - enrollment_expired
+                - enrollment_used
+                - node_mismatch
+                - credential_revoked
+                - invalid_transition
+                - command_conflict
+                - rotation_pending
+            message: {type: string}
+    EnrollmentRequest:
+      type: object
+      additionalProperties: false
+      required: [node_id]
+      properties:
+        node_id: {type: string, format: uuid}
+    EnrollmentResponse:
+      type: object
+      additionalProperties: false
+      required: [node_id, credential_id, credential]
+      properties:
+        node_id: {type: string, format: uuid}
+        credential_id: {type: string, format: uuid}
+        credential:
+          type: string
+          description: Показывается один раз. Повтор использованного токена это поле не возвращает.
+    HeartbeatRequest:
+      type: object
+      additionalProperties: false
+      required: [node_id, observed_at, agent_version, reported_availability]
+      properties:
+        node_id: {type: string, format: uuid}
+        observed_at: {type: string, format: date-time}
+        agent_version: {type: string}
+        reported_availability:
+          type: string
+          enum: [reachable, unreachable]
+        addresses:
+          type: array
+          maxItems: 8
+          items: {type: string}
+        engines:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/EngineReport"
+        diagnostics:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/Diagnostic"
+    EngineReport:
+      type: object
+      additionalProperties: false
+      required: [name, version]
+      properties:
+        name: {type: string}
+        version: {type: string}
+    Diagnostic:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+    HeartbeatResponse:
+      type: object
+      additionalProperties: false
+      required: [server_time, next_heartbeat_after_seconds]
+      properties:
+        server_time: {type: string, format: date-time}
+        next_heartbeat_after_seconds: {type: integer, minimum: 1}
+    CommandList:
+      type: object
+      additionalProperties: false
+      required: [commands]
+      properties:
+        commands:
+          type: array
+          items:
+            $ref: "#/components/schemas/Command"
+    Command:
+      type: object
+      additionalProperties: false
+      required: [id, node_id, type, deadline, state]
+      properties:
+        id: {type: string, format: uuid}
+        node_id: {type: string, format: uuid}
+        type:
+          type: string
+          description: Непрозрачное имя. Контракт не задаёт протокол и peer.
+        public_payload:
+          type: string
+          format: byte
+        secret:
+          $ref: "#/components/schemas/SecretEnvelope"
+        deadline: {type: string, format: date-time}
+        state:
+          type: string
+          enum: [pending, delivered, running]
+    SecretEnvelope:
+      type: object
+      additionalProperties: false
+      required: [nonce, ciphertext, kek_version]
+      properties:
+        nonce: {type: string, format: byte}
+        ciphertext: {type: string, format: byte}
+        kek_version: {type: integer, minimum: 1}
+    CommandState:
+      type: object
+      additionalProperties: false
+      required: [id, state]
+      properties:
+        id: {type: string, format: uuid}
+        state:
+          type: string
+          enum: [pending, delivered, running, succeeded, failed, expired, cancelled]
+        certainty:
+          type: string
+          enum: [open, succeeded, failed, withdrawn, uncertain]
+          description: >
+            expired всегда uncertain и не доказывает, что действие не выполнено.
+    CommandResult:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties:
+        outcome:
+          type: string
+          enum: [succeeded, failed]
+        digest:
+          type: string
+          description: Шестьдесят четыре шестнадцатеричных символа SHA-256 либо пустая строка
+        error_code: {type: string}
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/Diagnostic"
+    CredentialConfirmation:
+      type: object
+      additionalProperties: false
+      required: [node_id, credential_id]
+      properties:
+        node_id: {type: string, format: uuid}
+        credential_id: {type: string, format: uuid}

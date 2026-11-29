@@ -16,9 +16,9 @@ apps/bot          Go, Telegram-бот
 apps/web          Next.js, сайт и кабинет
 apps/admin        Next.js, административная панель
 apps/mobile       Flutter и нативный Android VpnService
-apps/node-agent   Go, агент VPN-узла
-api               OpenAPI-контракт
+apps/node-agent   Go, отдельный процесс агента VPN-узла
+contracts/node-agent  HTTP-контракт агента и Backend
+api               OpenAPI control plane
 deploy/compose    Control plane
-deploy/node       systemd-единицы узла
 docs              Документация
 ```

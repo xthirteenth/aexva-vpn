@@ -1,0 +1,17 @@
+[Unit]
+Description=AEXVA node agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aexva
+Group=aexva
+EnvironmentFile=/etc/aexva/node-agent.env
+ExecStart=/usr/local/bin/node-agent
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
