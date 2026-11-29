@@ -3,8 +3,10 @@ info:
   title: AEXVA API
   version: 0.1.0
   description: >
-    Control plane. Сейчас опубликованы проверка процесса и учётные записи.
-    Секреты и параметры VPN в этот контракт не входят.
+    Control plane. Опубликованы проверка процесса, учётные записи,
+    публичный каталог тарифов, чтение своей подписки, покупок и заказа.
+    Подтверждение оплаты, админка и агент в этот контракт не входят.
+    Секреты и параметры VPN не входят.
 paths:
   /healthz:
     get:
@@ -131,7 +133,178 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Profile"
+  /v1/tariffs:
+    get:
+      operationId: listTariffs
+      summary: Публичный каталог тарифов
+      security: []
+      responses:
+        "200":
+          description: Публичные тарифы. Пустой каталог — []
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TariffList"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /v1/tariffs/{tariffID}:
+    get:
+      operationId: getTariff
+      summary: Один публичный тариф
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TariffID"
+      responses:
+        "200":
+          description: Тариф открыт в каталоге
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tariff"
+        "400":
+          description: Идентификатор тарифа не UUID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                validation:
+                  value:
+                    error: {code: validation_error, message: invalid input}
+        "404":
+          description: Тариф скрыт или не существует
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                missing:
+                  value:
+                    error: {code: not_found, message: tariff not found}
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /v1/subscription:
+    get:
+      operationId: getSubscription
+      summary: Текущая подписка
+      security:
+        - bearerAccess: []
+      responses:
+        "200":
+          description: >
+            Подписка после ленивого истечения. Статус none означает,
+            что строки подписки нет, и в теле остаётся только status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subscription"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /v1/subscription/purchases:
+    get:
+      operationId: listSubscriptionPurchases
+      summary: История покупок текущей подписки
+      security:
+        - bearerAccess: []
+      responses:
+        "200":
+          description: Покупки пользователя. Нет подписки — []
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurchaseList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /v1/payment-orders/{orderID}:
+    get:
+      operationId: getPaymentOrder
+      summary: Заказ текущего пользователя
+      security:
+        - bearerAccess: []
+      parameters:
+        - $ref: "#/components/parameters/OrderID"
+      responses:
+        "200":
+          description: Заказ этого пользователя без внутренних полей платежа
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentOrder"
+        "400":
+          description: Идентификатор заказа не UUID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                validation:
+                  value:
+                    error: {code: validation_error, message: invalid input}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Заказ не существует или принадлежит другому пользователю
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                missing:
+                  value:
+                    error: {code: not_found, message: payment order not found}
+        "500":
+          $ref: "#/components/responses/InternalError"
 components:
+  securitySchemes:
+    bearerAccess:
+      type: http
+      scheme: bearer
+      description: Непрозрачный access-токен сессии. Это не JWT.
+  parameters:
+    TariffID:
+      name: tariffID
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    OrderID:
+      name: orderID
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    Unauthorized:
+      description: >
+        Пустой, неизвестный или отозванный access — unauthenticated.
+        Истёкший access — session_expired.
+        Заблокированный пользователь — invalid_credentials.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            unauthenticated:
+              value:
+                error: {code: unauthenticated, message: authentication required}
+            session_expired:
+              value:
+                error: {code: session_expired, message: session expired}
+            invalid_credentials:
+              value:
+                error: {code: invalid_credentials, message: email or password is incorrect}
+    InternalError:
+      description: Ошибка без клиентского кода
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            internal:
+              value:
+                error: {code: internal, message: internal error}
   schemas:
     Status:
       type: object
@@ -139,7 +312,8 @@ components:
       properties:
         status:
           type: string
-          examples: [ok, ready, unavailable]
+          description: ok, ready или unavailable
+          example: ok
     Credentials:
       type: object
       required: [email, password, client_type]
@@ -173,3 +347,133 @@ components:
           properties:
             code: {type: string}
             message: {type: string}
+    Tariff:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - code
+        - name
+        - price_minor
+        - currency
+        - duration_unit
+        - duration_count
+        - max_devices
+        - max_concurrent_connections
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string}
+        name: {type: string}
+        price_minor: {type: integer, minimum: 1}
+        currency: {type: string, pattern: "^[A-Z]{3}$"}
+        duration_unit: {type: string, enum: [day, month, year]}
+        duration_count: {type: integer, minimum: 1}
+        max_devices: {type: integer, minimum: 1}
+        max_concurrent_connections: {type: integer, minimum: 1}
+    TariffList:
+      type: array
+      items:
+        $ref: "#/components/schemas/Tariff"
+    SubscriptionNone:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [none]}
+    SubscriptionCurrent:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - id
+        - tariff_code
+        - price_minor
+        - currency
+        - duration_unit
+        - duration_count
+        - max_devices
+        - max_concurrent_connections
+        - period_start
+        - period_end
+      properties:
+        status: {type: string, enum: [pending, active, expired, revoked]}
+        id: {type: string, format: uuid}
+        tariff_code: {type: string}
+        price_minor: {type: integer, minimum: 1}
+        currency: {type: string, pattern: "^[A-Z]{3}$"}
+        duration_unit: {type: string, enum: [day, month, year]}
+        duration_count: {type: integer, minimum: 1}
+        max_devices: {type: integer, minimum: 1}
+        max_concurrent_connections: {type: integer, minimum: 1}
+        period_start: {type: string, format: date-time}
+        period_end: {type: string, format: date-time}
+    Subscription:
+      oneOf:
+        - $ref: "#/components/schemas/SubscriptionNone"
+        - $ref: "#/components/schemas/SubscriptionCurrent"
+    Purchase:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - subscription_id
+        - payment_order_id
+        - tariff_id
+        - tariff_code
+        - price_minor
+        - currency
+        - duration_unit
+        - duration_count
+        - max_devices
+        - max_concurrent_connections
+        - period_start
+        - period_end
+      properties:
+        id: {type: string, format: uuid}
+        subscription_id: {type: string, format: uuid}
+        payment_order_id: {type: string, format: uuid}
+        tariff_id: {type: string, format: uuid}
+        tariff_code: {type: string}
+        price_minor: {type: integer, minimum: 1}
+        currency: {type: string, pattern: "^[A-Z]{3}$"}
+        duration_unit: {type: string, enum: [day, month, year]}
+        duration_count: {type: integer, minimum: 1}
+        max_devices: {type: integer, minimum: 1}
+        max_concurrent_connections: {type: integer, minimum: 1}
+        period_start: {type: string, format: date-time}
+        period_end: {type: string, format: date-time}
+    PurchaseList:
+      type: array
+      items:
+        $ref: "#/components/schemas/Purchase"
+    PaymentOrder:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - tariff_id
+        - tariff_code
+        - provider
+        - price_minor
+        - currency
+        - duration_unit
+        - duration_count
+        - max_devices
+        - max_concurrent_connections
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id: {type: string, format: uuid}
+        tariff_id: {type: string, format: uuid}
+        tariff_code: {type: string}
+        provider: {type: string, minLength: 1}
+        price_minor: {type: integer, minimum: 1}
+        currency: {type: string, pattern: "^[A-Z]{3}$"}
+        duration_unit: {type: string, enum: [day, month, year]}
+        duration_count: {type: integer, minimum: 1}
+        max_devices: {type: integer, minimum: 1}
+        max_concurrent_connections: {type: integer, minimum: 1}
+        status: {type: string, enum: [created, pending, succeeded, canceled, mismatch]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}

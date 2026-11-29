@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aexva/vpn/apps/api/internal/platform/crypto"
+	"github.com/aexva/vpn/apps/api/internal/platform/httpapi"
 	"github.com/aexva/vpn/apps/api/internal/platform/migrate"
 	"github.com/aexva/vpn/apps/api/internal/platform/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -152,6 +154,64 @@ func TestExpiredSession(t *testing.T) {
 	}, "", nil)
 	if refreshed.Code != http.StatusOK {
 		t.Fatalf("refresh %d %s", refreshed.Code, refreshed.Body.String())
+	}
+}
+
+func TestAuthenticateAccess(t *testing.T) {
+	h := newHarness(t, Options{AccessTTL: time.Minute, ReuseGrace: 10 * time.Second})
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	h.svc.now = func() time.Time { return now }
+	created := registerApp(t, h, "access@example.com")
+	rotated := refreshApp(t, h, created.RefreshToken)
+	before := sessionByAccess(t, rotated.AccessToken)
+	if len(before.ReplayNonce) == 0 || before.RotatedAt == nil {
+		t.Fatal("refresh did not store a replay envelope")
+	}
+
+	now = now.Add(30 * time.Second)
+	userID, err := h.svc.AuthenticateAccess(t.Context(), rotated.AccessToken)
+	if err != nil || userID != created.UserID {
+		t.Fatalf("valid access %s %v", userID, err)
+	}
+	assertSameSession(t, before, sessionByAccess(t, rotated.AccessToken))
+	if _, err := h.svc.Me(t.Context(), rotated.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessionByAccess(t, rotated.AccessToken).ReplayNonce) != 0 {
+		t.Fatal("Me no longer clears an expired replay envelope")
+	}
+
+	_, err = h.svc.AuthenticateAccess(t.Context(), "")
+	requireAccessError(t, err, "unauthenticated", http.StatusUnauthorized)
+	_, err = h.svc.AuthenticateAccess(t.Context(), "missing-access-token")
+	requireAccessError(t, err, "unauthenticated", http.StatusUnauthorized)
+
+	if err := h.svc.Logout(t.Context(), rotated.AccessToken, "", "", "", false, "203.0.113.10"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.svc.AuthenticateAccess(t.Context(), rotated.AccessToken)
+	requireAccessError(t, err, "unauthenticated", http.StatusUnauthorized)
+
+	now = time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)
+	expired := registerApp(t, h, "access-expired@example.com")
+	now = now.Add(2 * time.Minute)
+	_, err = h.svc.AuthenticateAccess(t.Context(), expired.AccessToken)
+	requireAccessError(t, err, "session_expired", http.StatusUnauthorized)
+
+	now = time.Date(2026, 11, 28, 14, 0, 0, 0, time.UTC)
+	blocked := registerApp(t, h, "access-blocked@example.com")
+	if _, err := testPool.Exec(t.Context(), `UPDATE users SET status = 'blocked' WHERE id = $1`, blocked.UserID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.svc.AuthenticateAccess(t.Context(), blocked.AccessToken)
+	requireAccessError(t, err, "invalid_credentials", http.StatusUnauthorized)
+}
+
+func requireAccessError(t *testing.T, err error, code string, status int) {
+	t.Helper()
+	var api *httpapi.Error
+	if !errors.As(err, &api) || api.Code != code || api.Status != status {
+		t.Fatalf("want %s/%d, got %v", code, status, err)
 	}
 }
 

@@ -4,17 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/aexva/vpn/apps/api/internal/payments"
 	"github.com/aexva/vpn/apps/api/internal/platform/config"
 	"github.com/aexva/vpn/apps/api/internal/platform/crypto"
 	"github.com/aexva/vpn/apps/api/internal/platform/httpserver"
 	applog "github.com/aexva/vpn/apps/api/internal/platform/log"
 	"github.com/aexva/vpn/apps/api/internal/platform/migrate"
 	"github.com/aexva/vpn/apps/api/internal/platform/postgres"
+	"github.com/aexva/vpn/apps/api/internal/subscriptions"
+	"github.com/aexva/vpn/apps/api/internal/tariffs"
 	"github.com/aexva/vpn/apps/api/internal/users"
 )
 
@@ -66,7 +70,20 @@ func run() error {
 		AllowedOrigins: originSet(cfg.WebOrigins),
 		CookieSecure:   cfg.CookieSecure,
 	})
-	srv := httpserver.New(cfg.HTTPAddr, pool, logger, users.NewHandler(auth, cfg.CookieSecure).Mount)
+	tariffService := tariffs.NewService(pool)
+	subscriptionService := subscriptions.NewService(pool)
+	catalog := tariffs.NewHandler(tariffService)
+	account := subscriptions.NewHandler(subscriptionService, auth.AuthenticateAccess)
+	orders := payments.NewHandler(
+		payments.NewService(pool, users.NewStore(pool), tariffService, subscriptionService),
+		auth.AuthenticateAccess,
+	)
+	srv := httpserver.New(cfg.HTTPAddr, pool, logger, func(mux *http.ServeMux) {
+		users.NewHandler(auth, cfg.CookieSecure).Mount(mux)
+		catalog.Mount(mux)
+		account.Mount(mux)
+		orders.Mount(mux)
+	})
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("http server listening", "addr", cfg.HTTPAddr)

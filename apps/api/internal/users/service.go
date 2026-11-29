@@ -393,6 +393,16 @@ func (s *Service) webChecks(origin, csrf string, want []byte) error {
 	return nil
 }
 
+// AuthenticateAccess checks an access token and returns the session user id.
+// It does not read the profile and does not clear the refresh replay envelope.
+func (s *Service) AuthenticateAccess(ctx context.Context, accessToken string) (string, error) {
+	session, err := s.authenticate(ctx, accessToken)
+	if err != nil {
+		return "", err
+	}
+	return session.UserID, nil
+}
+
 func (s *Service) Me(ctx context.Context, accessToken string) (Issued, error) {
 	session, err := s.authenticate(ctx, accessToken)
 	if err != nil {
