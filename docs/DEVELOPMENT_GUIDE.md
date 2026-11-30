@@ -1,6 +1,6 @@
 # Руководство разработчика AEXVA VPN
 
-Статус архитектуры: v1.2. Подробности модулей — в [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md). Проект таблиц — в [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md). Контракт адаптеров — в [PROTOCOLS.md](PROTOCOLS.md). Фундамент процесса, пользователи, тарифы, подписки, платежи и устройства уже в репозитории.
+Статус архитектуры: v1.2. Подробности модулей — в [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md). Проект таблиц — в [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md). Контракт адаптеров — в [PROTOCOLS.md](PROTOCOLS.md). Контракт Node Agent — в [NODE_AGENT.md](NODE_AGENT.md). Фундамент процесса, пользователи, тарифы, подписки, платежи, устройства и каталог узлов уже в репозитории.
 
 Язык документов — русский. Идентификаторы в коде, схемах и HTTP — английский.
 
@@ -32,6 +32,7 @@
 | `apps/api/internal/devices` | Устройства пользователя |
 | `apps/api/internal/payments` | Заказы, ЮKassa, покупки |
 | `apps/api/internal/nodes` | Каталог стран, узлов, адресов и привязок адаптеров |
+| `apps/api/internal/agentcontract` | Контракт сообщений Backend и Node Agent. Обработчиков и таблиц нет |
 | `apps/api/internal/protocols` | Реестр адаптеров и контракт возможностей |
 | `apps/api/internal/protocols/wireguard` | Появится вместе с адаптером WireGuard; сейчас каталога нет |
 | `apps/api/internal/delivery` | Lease и профиль подключения |
@@ -227,7 +228,7 @@ Lease и смена узла:
 
 1. Фундамент процесса уже запускается: Compose, пул, Goose, `/healthz`, `/readyz`.
 2. Учётные записи, сессии, тарифы, подписки, платежи и устройства уже реализованы.
-3. Реестр протоколов и каталог узлов начаты. Node Agent, команды, lease и исполняемый адаптер WireGuard — следующие этапы.
+3. Реестр протоколов, каталог узлов и контракт Node Agent начаты. Хранение enrollment, приём heartbeat, lease и исполняемый адаптер WireGuard — следующие этапы.
 4. Тесты лимитов, overlap и блокировок из этого руководства.
 5. Android.
 6. Сайт и ЮKassa, вместе с тестами сверки платежа.
