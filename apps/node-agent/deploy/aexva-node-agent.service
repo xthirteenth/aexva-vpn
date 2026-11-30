@@ -10,6 +10,9 @@ Group=aexva
 EnvironmentFile=/etc/aexva/node-agent.env
 ExecStart=/usr/local/bin/node-agent
 Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=60
+StartLimitBurst=5
 NoNewPrivileges=true
 PrivateTmp=true
 

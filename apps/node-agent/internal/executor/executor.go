@@ -2,32 +2,74 @@
 // The only implementation here reports that no protocol executor is installed.
 package executor
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 const UnsupportedType = "unsupported_type"
 
-// Command is the local view of work. It carries no backend business rules.
+// EffectStatus is what an inspection of the node established.
+// EffectUnknown is not a successful observation.
+type EffectStatus string
+
+const (
+	EffectUnknown EffectStatus = "unknown"
+	EffectAbsent  EffectStatus = "absent"
+	EffectApplied EffectStatus = "applied"
+)
+
+// Command is the local view of one backend command.
 type Command struct {
-	ID   string
-	Type string
+	ID       string
+	NodeID   string
+	Type     string
+	Deadline time.Time
+	State    string
 }
 
-// Result is what the agent will report. Handlers must be safe to run again
-// after a restart, because an expired command does not prove the effect is absent.
+// Result is what the agent will report.
 type Result struct {
 	Outcome   string
 	ErrorCode string
 	Digest    string
 }
 
-// Handler executes one command type.
-type Handler interface {
-	Execute(ctx context.Context, command Command) (Result, error)
+// Observation is the outcome of looking at the node.
+// Status Applied is valid only together with the result that was actually seen.
+// Status Absent is valid only after this executor inspected the node and showed
+// that the effect is not present. It is the only status that allows Execute.
+// Status Unknown means the inspection could not decide. Embedding Unsupported
+// yields Unknown and does not authorize another Execute.
+type Observation struct {
+	Status EffectStatus
+	Result Result
 }
 
-// Unsupported refuses every type. A protocol package can replace it later.
+// Handler applies a command and can inspect the machine after an ambiguous crash.
+// Execute is not a promise of exactly-once.
+type Handler interface {
+	Execute(ctx context.Context, command Command) (Result, error)
+	Reconcile(ctx context.Context, command Command) (Observation, error)
+}
+
+// Reachable reports whether this machine can serve VPN traffic.
+type Reachable interface {
+	Reachable(ctx context.Context) bool
+}
+
+// Unsupported refuses every type. It does not change the machine.
 type Unsupported struct{}
 
 func (Unsupported) Execute(context.Context, Command) (Result, error) {
 	return Result{Outcome: "failed", ErrorCode: UnsupportedType}, nil
 }
+
+// Reconcile reports EffectUnknown. This handler cannot see the machine, so it
+// must not authorize Execute. A concrete executor returns EffectAbsent only
+// after its own inspection.
+func (Unsupported) Reconcile(context.Context, Command) (Observation, error) {
+	return Observation{Status: EffectUnknown}, nil
+}
+
+func (Unsupported) Reachable(context.Context) bool { return false }

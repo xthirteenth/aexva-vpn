@@ -46,6 +46,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer store.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	logger.Info("agent started", "node_id", cfg.NodeID)
