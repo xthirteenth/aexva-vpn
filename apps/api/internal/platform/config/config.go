@@ -24,46 +24,79 @@ type Config struct {
 	CookieSecure      bool
 }
 
+// DatabaseURL reads only the database address. Migration commands use it so
+// they can run without the HTTP listener settings.
+func DatabaseURL() (string, error) {
+	raw := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if raw == "" {
+		return "", fmt.Errorf("DATABASE_URL is required")
+	}
+	return raw, nil
+}
+
+// HTTPAddr reads only the listener address. The check command uses it without
+// opening a socket. Load keeps the same requirement for the HTTP process.
+func HTTPAddr() (string, error) {
+	raw := strings.TrimSpace(os.Getenv("API_HTTP_ADDR"))
+	if raw == "" {
+		return "", fmt.Errorf("API_HTTP_ADDR is required")
+	}
+	return raw, nil
+}
+
+// ValidateSettings checks the optional environment values and returns the log
+// level. An empty LOG_LEVEL becomes info. It does not read the listener address
+// or the database URL.
+func ValidateSettings() (string, error) {
+	var cfg Config
+	if err := loadSettings(&cfg); err != nil {
+		return "", err
+	}
+	return cfg.LogLevel, nil
+}
+
 func Load() (Config, error) {
-	cfg := Config{
-		HTTPAddr:    strings.TrimSpace(os.Getenv("API_HTTP_ADDR")),
-		DatabaseURL: strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		LogLevel:    strings.TrimSpace(os.Getenv("LOG_LEVEL")),
+	var cfg Config
+	var err error
+	if cfg.HTTPAddr, err = HTTPAddr(); err != nil {
+		return Config{}, err
 	}
-	if cfg.HTTPAddr == "" {
-		return Config{}, fmt.Errorf("API_HTTP_ADDR is required")
+	if cfg.DatabaseURL, err = DatabaseURL(); err != nil {
+		return Config{}, err
 	}
-	if cfg.DatabaseURL == "" {
-		return Config{}, fmt.Errorf("DATABASE_URL is required")
+	if err = loadSettings(&cfg); err != nil {
+		return Config{}, err
 	}
+	return cfg, nil
+}
+
+func loadSettings(cfg *Config) error {
+	cfg.LogLevel = strings.TrimSpace(os.Getenv("LOG_LEVEL"))
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "info"
 	}
 	var err error
 	if cfg.AccessTTL, err = durationEnv("ACCESS_TTL", "15m"); err != nil {
-		return Config{}, err
+		return err
 	}
 	if cfg.RefreshTTL, err = durationEnv("REFRESH_TTL", "720h"); err != nil {
-		return Config{}, err
+		return err
 	}
 	if cfg.RefreshReuseGrace, err = durationEnv("REFRESH_REUSE_GRACE", "10s"); err != nil {
-		return Config{}, err
+		return err
 	}
 	if cfg.LoginWindow, err = durationEnv("LOGIN_WINDOW", "15m"); err != nil {
-		return Config{}, err
+		return err
 	}
 	if cfg.LoginPairLimit, err = intEnv("LOGIN_PAIR_LIMIT", 5); err != nil {
-		return Config{}, err
+		return err
 	}
 	if cfg.LoginIPLimit, err = intEnv("LOGIN_IP_LIMIT", 30); err != nil {
-		return Config{}, err
+		return err
 	}
 	cfg.WebOrigins = splitList(os.Getenv("WEB_ORIGINS"))
 	cfg.CookieSecure, err = boolEnv("COOKIE_SECURE", true)
-	if err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
+	return err
 }
 
 func durationEnv(key, fallback string) (time.Duration, error) {

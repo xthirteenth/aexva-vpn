@@ -12,6 +12,7 @@ import (
 
 	"github.com/aexva/vpn/apps/api/internal/agent"
 	"github.com/aexva/vpn/apps/api/internal/payments"
+	"github.com/aexva/vpn/apps/api/internal/platform/check"
 	"github.com/aexva/vpn/apps/api/internal/platform/config"
 	"github.com/aexva/vpn/apps/api/internal/platform/crypto"
 	"github.com/aexva/vpn/apps/api/internal/platform/httpserver"
@@ -21,6 +22,7 @@ import (
 	"github.com/aexva/vpn/apps/api/internal/subscriptions"
 	"github.com/aexva/vpn/apps/api/internal/tariffs"
 	"github.com/aexva/vpn/apps/api/internal/users"
+	"github.com/aexva/vpn/apps/api/migrations"
 )
 
 func main() {
@@ -31,6 +33,24 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "check":
+			if len(os.Args) != 2 {
+				return errors.New("usage: check")
+			}
+			return check.Run(context.Background(), os.Stdout)
+		case "migrate":
+			databaseURL, err := config.DatabaseURL()
+			if err != nil {
+				return err
+			}
+			return migrate.RunFS(context.Background(), databaseURL, migrations.FS, ".", os.Args[2:])
+		default:
+			return fmt.Errorf("unknown command %q", os.Args[1])
+		}
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -38,13 +58,6 @@ func run() error {
 	logger, err := applog.New(cfg.LogLevel)
 	if err != nil {
 		return err
-	}
-
-	if len(os.Args) > 1 {
-		if os.Args[1] != "migrate" {
-			return fmt.Errorf("unknown command %q", os.Args[1])
-		}
-		return migrate.Run(context.Background(), cfg.DatabaseURL, "migrations", os.Args[2:])
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
