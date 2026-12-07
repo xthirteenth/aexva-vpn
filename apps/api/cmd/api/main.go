@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aexva/vpn/apps/api/internal/agent"
 	"github.com/aexva/vpn/apps/api/internal/payments"
 	"github.com/aexva/vpn/apps/api/internal/platform/config"
 	"github.com/aexva/vpn/apps/api/internal/platform/crypto"
@@ -74,6 +75,7 @@ func run() error {
 	subscriptionService := subscriptions.NewService(pool)
 	catalog := tariffs.NewHandler(tariffService)
 	account := subscriptions.NewHandler(subscriptionService, auth.AuthenticateAccess)
+	agentAPI := agent.NewHandler(agent.NewService(pool))
 	orders := payments.NewHandler(
 		payments.NewService(pool, users.NewStore(pool), tariffService, subscriptionService),
 		auth.AuthenticateAccess,
@@ -83,6 +85,7 @@ func run() error {
 		catalog.Mount(mux)
 		account.Mount(mux)
 		orders.Mount(mux)
+		agentAPI.Mount(mux)
 	})
 	errCh := make(chan error, 1)
 	go func() {

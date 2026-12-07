@@ -46,6 +46,7 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	assertBilling(t, dsn, true)
 	assertDevices(t, dsn, true)
 	assertNodes(t, dsn, true)
+	assertAgent(t, dsn, true)
 	assertPurchaseRules(t, dsn)
 
 	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
@@ -55,7 +56,18 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	assertReplayColumns(t, dsn, true)
 	assertBilling(t, dsn, true)
 	assertDevices(t, dsn, true)
+	assertNodes(t, dsn, true)
+	assertAgent(t, dsn, false)
+
+	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
+		t.Fatal(err)
+	}
+	assertTables(t, dsn, true)
+	assertReplayColumns(t, dsn, true)
+	assertBilling(t, dsn, true)
+	assertDevices(t, dsn, true)
 	assertNodes(t, dsn, false)
+	assertAgent(t, dsn, false)
 
 	if err := Run(ctx, dsn, dir, []string{"down"}); err != nil {
 		t.Fatal(err)
@@ -95,6 +107,7 @@ func TestUpIsRepeatableAndDownDropsTables(t *testing.T) {
 	assertBilling(t, dsn, true)
 	assertDevices(t, dsn, true)
 	assertNodes(t, dsn, true)
+	assertAgent(t, dsn, true)
 }
 
 func assertTables(t *testing.T, dsn string, want bool) {
@@ -213,6 +226,33 @@ func assertNodes(t *testing.T, dsn string, want bool) {
 		}
 		if function != want {
 			t.Fatalf("function %s exists=%v want %v", name, function, want)
+		}
+	}
+}
+
+func assertAgent(t *testing.T, dsn string, want bool) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	requireMigrateDatabase(t, conn)
+	for _, name := range []string{
+		"node_enrollment_tokens", "node_credentials", "node_agent_reports",
+		"node_agent_report_addresses", "node_agent_report_engines", "node_agent_report_diagnostics",
+		"node_commands", "node_command_events",
+	} {
+		var exists bool
+		if err := conn.QueryRow(t.Context(), `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.tables
+				WHERE table_schema = 'public' AND table_name = $1
+			)`, name).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if exists != want {
+			t.Fatalf("table %s exists=%v want %v", name, exists, want)
 		}
 	}
 }
