@@ -398,6 +398,60 @@ func (s *store) countEvents(ctx context.Context, commandID, event string) (int, 
 	return count, err
 }
 
+func (s *store) credentialStatus(ctx context.Context, nodeID string) (string, bool, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback(ctx)
+	var status string
+	err = tx.QueryRow(ctx, `
+		SELECT status
+		  FROM node_credentials
+		 WHERE node_id = $1
+		 ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'retiring' THEN 1 ELSE 2 END, created_at DESC
+		 LIMIT 1
+	`, nodeID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return status, true, nil
+}
+
+func (s *store) commandHistory(ctx context.Context, nodeID string, limit int) ([]CommandRecord, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, command_type, state, error_code, digest, deadline, updated_at
+		  FROM node_commands
+		 WHERE node_id = $1
+		 ORDER BY updated_at DESC, id DESC
+		 LIMIT $2
+	`, nodeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CommandRecord{}
+	for rows.Next() {
+		var record CommandRecord
+		if err := rows.Scan(&record.ID, &record.Type, &record.State, &record.ErrorCode, &record.Digest, &record.Deadline, &record.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *store) nodeCatalog(ctx context.Context, nodeID string) (string, string, error) {
 	var admin, availability string
 	err := s.pool.QueryRow(ctx, `SELECT admin_status, availability FROM nodes WHERE id = $1`, nodeID).Scan(&admin, &availability)
