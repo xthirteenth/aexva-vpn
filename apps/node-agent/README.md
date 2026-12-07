@@ -30,4 +30,8 @@ AGENT_ENROLLMENT_TOKEN=... \
 
 `http://` допустим только для `127.0.0.1` и `localhost`. Для другого сервера нужен `https`.
 
+NaiveProxy включается двумя файлами вместе: `AGENT_COMMAND_KEY_FILE` и `AGENT_NAIVE_CONFIG`. Ключ — JSON `{"version":1,"key":"<base64 32 байта>"}` с правами `0600`. Это производный ключ `aexva/node-secrets/v1`, не корневой ключ Backend. Конфиг описывает каталоги, бинарник `caddy-naive`, `systemctl` и параметры сайта. `service_user` и `service_group` оставляют пустыми: агент работает не от root и не меняет владельца файла. Каталог Caddyfile создаётся как `aexva:caddy` с режимом `2750`, чтобы новая запись наследовала группу `caddy` и была читаема службой при режиме `0640`. Без обоих файлов агент запускается как раньше и отвечает на `naive.*` кодом `naive_unconfigured`.
+
+Управление службой не требует root у агента. `NoNewPrivileges` в unit остаётся. Пользователь `aexva` получает через polkit только `start`, `stop`, `restart`, `reload` и `reset-failed` для `caddy-naive.service`: [deploy/polkit/49-aexva-caddy.rules](deploy/polkit/49-aexva-caddy.rules). Другие unit это правило не открывает. `systemctl` вызывается с `--no-ask-password`, поэтому отсутствие правила завершается ошибкой, а не ожиданием пароля.
+
 Пример единицы systemd: [deploy/aexva-node-agent.service](deploy/aexva-node-agent.service).

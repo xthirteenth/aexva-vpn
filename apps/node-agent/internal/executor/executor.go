@@ -1,5 +1,6 @@
 // Package executor runs a command on this machine.
-// The only implementation here reports that no protocol executor is installed.
+// Unsupported reports that no protocol executor is installed.
+// A protocol executor is optional and is selected by Dispatch.
 package executor
 
 import (
@@ -19,13 +20,24 @@ const (
 	EffectApplied EffectStatus = "applied"
 )
 
+// Secret is ciphertext. The executor decrypts it. The journal does not store it.
+type Secret struct {
+	Nonce      []byte
+	Ciphertext []byte
+	KEKVersion int
+}
+
 // Command is the local view of one backend command.
+// PublicPayload and Secret stay in memory for this call. They are not part of
+// the state journal.
 type Command struct {
-	ID       string
-	NodeID   string
-	Type     string
-	Deadline time.Time
-	State    string
+	ID            string
+	NodeID        string
+	Type          string
+	Deadline      time.Time
+	State         string
+	PublicPayload []byte
+	Secret        *Secret
 }
 
 // Result is what the agent will report.

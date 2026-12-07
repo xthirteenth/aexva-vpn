@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"regexp"
@@ -31,6 +32,8 @@ var (
 	errAbandoned = errors.New("executor did not stop")
 	// errStopped means Run has detached the journal. The caller must not use it.
 	errStopped = errors.New("runtime stopped")
+	// errInvalidCommand means the poll body is not usable. The text is a code.
+	errInvalidCommand = errors.New("invalid_command")
 )
 
 // API is the outbound contract the loop needs. Tests supply a fake.
@@ -309,8 +312,12 @@ func (r *Runtime) recover(ctx context.Context, command client.Command, record st
 	if terminalState(command.State) {
 		return r.close(record, state.PhaseClosed)
 	}
+	request, err := execCommand(command)
+	if err != nil {
+		return r.persistAndSend(ctx, record, executor.Result{Outcome: "failed", ErrorCode: "invalid_command"})
+	}
 	handler := r.Exec
-	obs, err := handler.Reconcile(ctx, execCommand(command))
+	obs, err := handler.Reconcile(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -351,7 +358,10 @@ func (r *Runtime) executeSaved(ctx context.Context, command client.Command, reco
 
 func (r *Runtime) execute(ctx context.Context, command client.Command) (executor.Result, error) {
 	handler := r.Exec
-	request := execCommand(command)
+	request, err := execCommand(command)
+	if err != nil {
+		return executor.Result{Outcome: "failed", ErrorCode: "invalid_command"}, nil
+	}
 	done := make(chan executor.Result, 1)
 	failed := make(chan error, 1)
 	go func() {
@@ -639,15 +649,37 @@ func (r *Runtime) logError(msg string, args ...any) {
 	}
 }
 
-func execCommand(command client.Command) executor.Command {
+func execCommand(command client.Command) (executor.Command, error) {
 	deadline, _ := time.Parse(time.RFC3339Nano, command.Deadline)
-	return executor.Command{
+	out := executor.Command{
 		ID:       command.ID,
 		NodeID:   command.NodeID,
 		Type:     command.Type,
 		Deadline: deadline,
 		State:    command.State,
 	}
+	if command.PublicPayload != "" {
+		payload, err := base64.StdEncoding.DecodeString(command.PublicPayload)
+		if err != nil || len(payload) > 64<<10 {
+			return executor.Command{}, errInvalidCommand
+		}
+		out.PublicPayload = payload
+	}
+	if command.Secret != nil {
+		nonce, err := base64.StdEncoding.DecodeString(command.Secret.Nonce)
+		if err != nil || len(nonce) != 12 {
+			return executor.Command{}, errInvalidCommand
+		}
+		ciphertext, err := base64.StdEncoding.DecodeString(command.Secret.Ciphertext)
+		if err != nil || len(ciphertext) == 0 || len(ciphertext) > 64<<10 {
+			return executor.Command{}, errInvalidCommand
+		}
+		if command.Secret.KEKVersion < 1 {
+			return executor.Command{}, errInvalidCommand
+		}
+		out.Secret = &executor.Secret{Nonce: nonce, Ciphertext: ciphertext, KEKVersion: command.Secret.KEKVersion}
+	}
+	return out, nil
 }
 
 func validCommand(command client.Command, nodeID string) bool {

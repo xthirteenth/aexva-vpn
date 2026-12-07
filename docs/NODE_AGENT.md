@@ -80,6 +80,8 @@ Enrollment-токен привязан к одному узлу, имеет `exp
 
 Агент, который не понимает `type`, завершает команду как `failed` с кодом `unsupported_type`. Контракт не содержит видов peer и не зависит от движка.
 
+Исполнитель NaiveProxy понимает `naive.access.ensure`, `naive.access.revoke` и `naive.config.reconcile`. Публичная нагрузка содержит имя доступа и поколение. Пароль приходит только в `SecretEnvelope`. Backend шифрует его ключом `aexva/node-secrets/v1` до записи в PostgreSQL. На ноде лежит производный ключ этого назначения, не корневой `DATA_ENCRYPTION_KEY`. AAD — строки `aexva/node-command/v1`, идентификатор ноды, тип команды и имя доступа. Журнал агента хранит фазу и digest, не пароль. Открытый пароль остаётся в Caddyfile, потому что `caddy-forwardproxy-naive` подставляет его сам. Пользователь `aexva` управляет только `caddy-naive.service` через polkit; root агенту не выдаётся.
+
 
 ## Коды
 

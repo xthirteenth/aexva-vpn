@@ -1,0 +1,20 @@
+// Allow the aexva user to manage only caddy-naive.service.
+// systemctl asks systemd over D-Bus. This rule does not grant root
+// or a setuid helper, so NoNewPrivileges on the agent unit stays in force.
+// Install as /etc/polkit-1/rules.d/49-aexva-caddy.rules and keep mode 0644 root:root.
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "aexva")
+        return polkit.Result.NOT_HANDLED;
+    if (action.id !== "org.freedesktop.systemd1.manage-units")
+        return polkit.Result.NOT_HANDLED;
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+    if (unit !== "caddy-naive.service")
+        return polkit.Result.NOT_HANDLED;
+    if (verb === "start" || verb === "stop" || verb === "restart" ||
+        verb === "reload" || verb === "try-restart" ||
+        verb === "reload-or-restart" || verb === "reload-or-try-restart" ||
+        verb === "reset-failed")
+        return polkit.Result.YES;
+    return polkit.Result.NOT_HANDLED;
+});

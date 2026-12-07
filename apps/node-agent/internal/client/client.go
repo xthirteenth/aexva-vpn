@@ -69,12 +69,22 @@ type HeartbeatResponse struct {
 	NextHeartbeatAfter int    `json:"next_heartbeat_after_seconds"`
 }
 
+// SecretEnvelope is the ciphertext of a command secret.
+// Nonce and Ciphertext are standard base64. This type does not decrypt them.
+type SecretEnvelope struct {
+	Nonce      string `json:"nonce"`
+	Ciphertext string `json:"ciphertext"`
+	KEKVersion int    `json:"kek_version"`
+}
+
 type Command struct {
-	ID       string `json:"id"`
-	NodeID   string `json:"node_id"`
-	Type     string `json:"type"`
-	Deadline string `json:"deadline"`
-	State    string `json:"state"`
+	ID            string          `json:"id"`
+	NodeID        string          `json:"node_id"`
+	Type          string          `json:"type"`
+	PublicPayload string          `json:"public_payload,omitempty"`
+	Secret        *SecretEnvelope `json:"secret,omitempty"`
+	Deadline      string          `json:"deadline"`
+	State         string          `json:"state"`
 }
 
 type CommandState struct {

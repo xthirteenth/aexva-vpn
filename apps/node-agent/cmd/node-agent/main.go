@@ -12,6 +12,7 @@ import (
 	"github.com/aexva/vpn/apps/node-agent/internal/config"
 	"github.com/aexva/vpn/apps/node-agent/internal/executor"
 	"github.com/aexva/vpn/apps/node-agent/internal/logging"
+	"github.com/aexva/vpn/apps/node-agent/internal/naive"
 	"github.com/aexva/vpn/apps/node-agent/internal/runtime"
 	"github.com/aexva/vpn/apps/node-agent/internal/state"
 )
@@ -42,6 +43,10 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	handler, err := commandHandler(cfg)
+	if err != nil {
+		return err
+	}
 	store, err := state.Open(cfg.StateFile)
 	if err != nil {
 		return err
@@ -52,7 +57,7 @@ func run(args []string) error {
 	logger.Info("agent started", "node_id", cfg.NodeID)
 	loop := &runtime.Runtime{
 		API:          client.New(cfg.BackendURL, cfg.NodeID, credential.Secret),
-		Exec:         executor.Unsupported{},
+		Exec:         handler,
 		State:        store,
 		NodeID:       cfg.NodeID,
 		AgentVersion: cfg.AgentVersion,
@@ -61,6 +66,20 @@ func run(args []string) error {
 	err = loop.Run(ctx, cfg.HeartbeatEvery, cfg.PollEvery)
 	logger.Info("agent stopped", "node_id", cfg.NodeID)
 	return err
+}
+
+func commandHandler(cfg config.Config) (executor.Handler, error) {
+	if cfg.NaiveConfig == "" && cfg.CommandKeyFile == "" {
+		return executor.Dispatch{}, nil
+	}
+	if cfg.NaiveConfig == "" || cfg.CommandKeyFile == "" {
+		return nil, fmt.Errorf("AGENT_NAIVE_CONFIG and AGENT_COMMAND_KEY_FILE are set together")
+	}
+	engine, err := naive.Open(cfg.CommandKeyFile, cfg.NaiveConfig)
+	if err != nil {
+		return nil, err
+	}
+	return executor.Dispatch{Naive: engine}, nil
 }
 
 func enroll(cfg config.Config) error {

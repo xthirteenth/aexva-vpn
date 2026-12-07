@@ -39,6 +39,14 @@ func TestPollRejectsCacheAndKeepsCommandID(t *testing.T) {
 	if _, err := api.Commands(context.Background()); err == nil {
 		t.Fatal("cached poll was accepted")
 	}
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(`{"commands":[{"id":"33333333-3333-4333-8333-333333333333","node_id":"11111111-1111-4111-8111-111111111111","type":"naive.access.ensure","public_payload":"eyJ1c2VybmFtZSI6ImFsaWNlIn0=","secret":{"nonce":"AAAAAAAAAAAAAAAA","ciphertext":"AAAA","kek_version":1},"deadline":"2026-11-29T12:02:00Z","state":"pending"}]}`))
+	})
+	commands, err = api.Commands(context.Background())
+	if err != nil || commands[0].PublicPayload == "" || commands[0].Secret == nil || commands[0].Secret.KEKVersion != 1 {
+		t.Fatal("command payload was dropped")
+	}
 }
 
 func TestEnrollmentUsedDoesNotReturnSecret(t *testing.T) {

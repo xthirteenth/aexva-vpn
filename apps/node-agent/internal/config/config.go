@@ -28,6 +28,10 @@ type Config struct {
 	HeartbeatEvery  time.Duration
 	PollEvery       time.Duration
 	EnrollmentToken string
+	// CommandKeyFile and NaiveConfig are both empty, or both set.
+	// The key file holds the derived command key, not the backend root key.
+	CommandKeyFile string
+	NaiveConfig    string
 }
 
 func Load() (Config, error) {
@@ -39,6 +43,8 @@ func Load() (Config, error) {
 		LogLevel:        strings.TrimSpace(os.Getenv("AGENT_LOG_LEVEL")),
 		AgentVersion:    strings.TrimSpace(os.Getenv("AGENT_VERSION")),
 		EnrollmentToken: strings.TrimSpace(os.Getenv("AGENT_ENROLLMENT_TOKEN")),
+		CommandKeyFile:  strings.TrimSpace(os.Getenv("AGENT_COMMAND_KEY_FILE")),
+		NaiveConfig:     strings.TrimSpace(os.Getenv("AGENT_NAIVE_CONFIG")),
 	}
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = DefaultLogLevel
